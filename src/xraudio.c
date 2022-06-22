@@ -1856,7 +1856,10 @@ xraudio_result_t xraudio_capture_to_file_start(xraudio_object_t object, xraudio_
    }
 
    XRAUDIO_API_MUTEX_LOCK();
-   if(!obj->opened) {
+   if(obj->production_build) { // Disabled in production build
+      XLOGD_INFO("disabled");
+      result = XRAUDIO_RESULT_ERROR_DISABLED;
+   } else if(!obj->opened) {
       XLOGD_ERROR("xraudio is not open!");
       result = XRAUDIO_RESULT_ERROR_OPEN;
    } else if(XRAUDIO_DEVICE_INPUT_LOCAL_GET(obj->devices_input) == XRAUDIO_DEVICE_INPUT_NONE) {
@@ -1881,7 +1884,10 @@ xraudio_result_t xraudio_capture_stop(xraudio_object_t object) {
    }
 
    XRAUDIO_API_MUTEX_LOCK();
-   if(!obj->opened) {
+   if(obj->production_build) { // Disabled in production build
+      XLOGD_INFO("disabled");
+      result = XRAUDIO_RESULT_ERROR_DISABLED;
+   } else if(!obj->opened) {
       XLOGD_ERROR("xraudio is not open!");
       result = XRAUDIO_RESULT_ERROR_OPEN;
    } else if(XRAUDIO_DEVICE_INPUT_LOCAL_GET(obj->devices_input) == XRAUDIO_DEVICE_INPUT_NONE) {

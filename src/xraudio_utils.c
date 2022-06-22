@@ -308,6 +308,7 @@ const char *xraudio_result_str(xraudio_result_t type) {
       case XRAUDIO_RESULT_ERROR_RESOURCE:       return("RESOURCE");
       case XRAUDIO_RESULT_ERROR_CAPTURE:        return("CAPTURE");
       case XRAUDIO_RESULT_ERROR_MIC_OPEN:       return("MIC_OPEN_ERROR");
+      case XRAUDIO_RESULT_ERROR_DISABLED:       return("DISABLED");
       case XRAUDIO_RESULT_ERROR_INVALID:        return("INVALID");
    }
    return(xraudio_invalid_return(type));

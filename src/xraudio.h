@@ -119,7 +119,8 @@ typedef enum {
    XRAUDIO_RESULT_ERROR_RESOURCE       = 17, ///< Resources have not been granted for this instance
    XRAUDIO_RESULT_ERROR_CAPTURE        = 18, ///< Invalid capture specified
    XRAUDIO_RESULT_ERROR_MIC_OPEN       = 19, ///< Error opening microphone input
-   XRAUDIO_RESULT_ERROR_INVALID        = 20  ///< Invalid error code
+   XRAUDIO_RESULT_ERROR_DISABLED       = 20, ///< Feature is disabled
+   XRAUDIO_RESULT_ERROR_INVALID        = 21  ///< Invalid error code
 } xraudio_result_t;
 
 /// @brief Microphone Record Until
