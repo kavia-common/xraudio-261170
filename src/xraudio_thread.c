@@ -1104,18 +1104,11 @@ void xraudio_msg_record_start(xraudio_thread_state_t *state, void *msg) {
       xraudio_keyword_detector_session_disarm(&state->record.keyword_detector);
    }
 
-   state->record.format_in         = record->format_native;
    if(XRAUDIO_DEVICE_INPUT_LOCAL_GET(instance->source) == XRAUDIO_DEVICE_INPUT_SINGLE) {
       instance->format_out     = record->format_native;
    } else {
       instance->format_out     = record->format_decoded;
    }
-
-   // Set timeout for next chunk (in microseconds)
-   state->record.timeout           = XRAUDIO_INPUT_FRAME_PERIOD * 1000;
-   instance->frame_size_out    = (XRAUDIO_INPUT_FRAME_PERIOD * instance->format_out.sample_rate * instance->format_out.channel_qty * instance->format_out.sample_size) / 1000;
-   state->record.frame_sample_qty  = (XRAUDIO_INPUT_FRAME_PERIOD * state->record.format_in.sample_rate * state->record.format_in.channel_qty) / 1000;
-   state->record.frame_group_index = 0;
 
    instance->latency_mode          = record->latency_mode;
    instance->mode_changed          = true;
@@ -1127,6 +1120,12 @@ void xraudio_msg_record_start(xraudio_thread_state_t *state, void *msg) {
       state->record.external_data_len          = 0;
       state->record.external_frame_bytes_read  = 0;
       state->record.external_frame_group_index = 0;
+   } else {
+      // Set timeout for next chunk (in microseconds)
+      state->record.timeout           = XRAUDIO_INPUT_FRAME_PERIOD * 1000;
+      instance->frame_size_out        = (XRAUDIO_INPUT_FRAME_PERIOD * instance->format_out.sample_rate * instance->format_out.channel_qty * instance->format_out.sample_size) / 1000;
+      state->record.frame_sample_qty  = (XRAUDIO_INPUT_FRAME_PERIOD * state->record.format_in.sample_rate * state->record.format_in.channel_qty) / 1000;
+      state->record.frame_group_index = 0;
    }
 
    bool decoding = false;

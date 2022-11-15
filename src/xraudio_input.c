@@ -834,12 +834,33 @@ xraudio_result_t xraudio_input_stream_to_pipe(xraudio_input_object_t object, xra
 
    session->format_out.container   = XRAUDIO_CONTAINER_NONE;
    session->format_out.encoding    = XRAUDIO_ENCODING_PCM;
-   session->format_out.channel_qty = (source == XRAUDIO_DEVICE_INPUT_QUAD) ? 4 : (source == XRAUDIO_DEVICE_INPUT_TRI) ? 3 : 1;
    session->format_out.sample_size = (format_decoded != NULL) ? format_decoded->sample_size : XRAUDIO_INPUT_DEFAULT_SAMPLE_SIZE;
+
+   if(source == XRAUDIO_DEVICE_INPUT_TRI) {
+      session->format_out.channel_qty = 3;
+   } else if(source == XRAUDIO_DEVICE_INPUT_QUAD) {
+      session->format_out.channel_qty = 4;
+   } else if(source == XRAUDIO_DEVICE_INPUT_MIC_TAP) { // Use max channel qty
+     if(obj->device & XRAUDIO_DEVICE_INPUT_QUAD) {
+        session->format_out.channel_qty = 4;
+     } else if(obj->device & XRAUDIO_DEVICE_INPUT_TRI) {
+        session->format_out.channel_qty = 3;
+     } else {
+        session->format_out.channel_qty = 1;
+     }
+   } else {
+      session->format_out.channel_qty = 1;
+   }
 
    // Correct channel qty since the caller doesn't know this.  may need to revisit later.
    if(format_decoded != NULL && format_decoded->channel_qty > session->format_out.channel_qty) {
-      format_decoded->channel_qty = 3;
+      if(obj->device & XRAUDIO_DEVICE_INPUT_QUAD) {
+         format_decoded->channel_qty = 4;
+      } else if(obj->device & XRAUDIO_DEVICE_INPUT_TRI) {
+         format_decoded->channel_qty = 3;
+      } else {
+         format_decoded->channel_qty = 1;
+      }
    }
 
    session->state = XRAUDIO_INPUT_STATE_STREAMING;
