@@ -155,10 +155,12 @@ void xraudio_version(xraudio_version_info_t *version_info, uint32_t *qty) {
    version_info++;
    qty_avail--;
 
+   #if defined(XRAUDIO_DECODE_ADPCM) || defined(XRAUDIO_DECODE_OPUS)
    const char *name      = NULL;
    const char *version   = NULL;
    const char *branch    = NULL;
    const char *commit_id = NULL;
+   #endif
 
    #ifdef XRAUDIO_EOS_ENABLED
    uint32_t qty_eos = qty_avail;

@@ -4360,13 +4360,13 @@ void xraudio_process_input_external_data(xraudio_main_thread_params_t *params, x
 
    switch(enc_input) {
       case XRAUDIO_ENCODING_ADPCM_SKY: {
-         uint8_t command_id_min = XRAUDIO_ADPCM_SKY_COMMAND_ID_MIN;
-         uint8_t command_id_max = XRAUDIO_ADPCM_SKY_COMMAND_ID_MAX;
          if(enc_output == XRAUDIO_ENCODING_PCM) {
             #ifndef XRAUDIO_DECODE_ADPCM
             XLOGD_ERROR("ADPCM decode is not supported");
             return;
             #else
+            uint8_t command_id_min = XRAUDIO_ADPCM_SKY_COMMAND_ID_MIN;
+            uint8_t command_id_max = XRAUDIO_ADPCM_SKY_COMMAND_ID_MAX;
             adpcm_t buffer[XRAUDIO_INPUT_ADPCM_SKY_BUFFER_SIZE] = {'\0'};
             bytes_read = xraudio_hal_input_read(session->external_obj_hal, buffer, XRAUDIO_INPUT_ADPCM_SKY_BUFFER_SIZE, NULL);
             if(bytes_read > 0) {
@@ -4392,8 +4392,10 @@ void xraudio_process_input_external_data(xraudio_main_thread_params_t *params, x
          break;
       }
       case XRAUDIO_ENCODING_ADPCM_XVP: {
+         #ifdef XRAUDIO_DECODE_ADPCM
          uint8_t command_id_min = XRAUDIO_ADPCM_XVP_COMMAND_ID_MIN;
          uint8_t command_id_max = XRAUDIO_ADPCM_XVP_COMMAND_ID_MAX;
+         #endif
          if(enc_output == XRAUDIO_ENCODING_PCM) {
             #ifndef XRAUDIO_DECODE_ADPCM
             XLOGD_ERROR("ADPCM decode is not supported");
@@ -4427,9 +4429,11 @@ void xraudio_process_input_external_data(xraudio_main_thread_params_t *params, x
          } else if(enc_output == XRAUDIO_ENCODING_ADPCM) {
             // TODO should read header first from the HAL into a temp buffer and then the payload into inbuf
             bytes_read = xraudio_hal_input_read(session->external_obj_hal, inbuf, inlen, NULL);
+            #ifdef XRAUDIO_DECODE_ADPCM
             if(bytes_read > 0) {
                bytes_read = adpcm_deframe(decoders->adpcm, inbuf, bytes_read, command_id_min, command_id_max);
             }
+            #endif
          } else {
             XLOGD_ERROR("unsupported conversion <%s> to <%s>", xraudio_encoding_str(enc_input), xraudio_encoding_str(enc_output));
             return;
@@ -4438,14 +4442,14 @@ void xraudio_process_input_external_data(xraudio_main_thread_params_t *params, x
       }
       case XRAUDIO_ENCODING_OPUS_XVP: {
          if(enc_output == XRAUDIO_ENCODING_PCM) {
-            if(decoders->opus == NULL) {
-               XLOGD_ERROR("OPUS decoder is disabled");
-               return;
-            }
             #ifndef XRAUDIO_DECODE_OPUS
             XLOGD_ERROR("OPUS decode is not supported");
             return;
             #else
+            if(decoders->opus == NULL) {
+               XLOGD_ERROR("OPUS decoder is disabled");
+               return;
+            }
             uint8_t buffer[XRAUDIO_INPUT_OPUS_BUFFER_SIZE] = {'\0'};
             bytes_read = xraudio_hal_input_read(session->external_obj_hal, buffer, XRAUDIO_INPUT_OPUS_BUFFER_SIZE, NULL);
             if(bytes_read > 0) {
@@ -4470,9 +4474,11 @@ void xraudio_process_input_external_data(xraudio_main_thread_params_t *params, x
          } else if(enc_output == XRAUDIO_ENCODING_OPUS) {
             // TODO should read header first from the HAL into a temp buffer and then the payload into inbuf
             bytes_read = xraudio_hal_input_read(session->external_obj_hal, inbuf, inlen, NULL);
+            #ifdef XRAUDIO_DECODE_OPUS
             if(bytes_read > 0) {
                bytes_read = xraudio_opus_deframe(decoders->opus, inbuf, bytes_read);
             }
+            #endif
          } else {
             XLOGD_ERROR("unsupported conversion <%s> to <%s>", xraudio_encoding_str(enc_input), xraudio_encoding_str(enc_output));
             return;
@@ -4481,14 +4487,14 @@ void xraudio_process_input_external_data(xraudio_main_thread_params_t *params, x
       }
       case XRAUDIO_ENCODING_OPUS: {
          if(enc_output == XRAUDIO_ENCODING_PCM) {
-            if(decoders->opus == NULL) {
-               XLOGD_ERROR("OPUS decoder is disabled");
-               return;
-            }
             #ifndef XRAUDIO_DECODE_OPUS
             XLOGD_ERROR("OPUS decode is not supported");
             return;
             #else
+            if(decoders->opus == NULL) {
+               XLOGD_ERROR("OPUS decoder is disabled");
+               return;
+            }
             uint8_t buffer[XRAUDIO_INPUT_OPUS_BUFFER_SIZE] = {'\0'};
             bytes_read = xraudio_hal_input_read(session->external_obj_hal, buffer, XRAUDIO_INPUT_OPUS_BUFFER_SIZE, NULL);
             if(bytes_read > 0) {
