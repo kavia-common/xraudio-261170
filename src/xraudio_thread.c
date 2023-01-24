@@ -478,6 +478,7 @@ static void xraudio_msg_thread_poll(xraudio_thread_state_t *state, void *msg);
 static void xraudio_msg_power_mode(xraudio_thread_state_t *state, void *msg);
 static void xraudio_msg_privacy_mode(xraudio_thread_state_t *state, void *msg);
 static void xraudio_msg_privacy_mode_get(xraudio_thread_state_t *state, void *msg);
+static void xraudio_msg_capture_params_set(xraudio_thread_state_t *state, void *msg);
 
 static void xraudio_encoding_parameters_get(xraudio_input_format_t *format, uint32_t frame_duration, uint32_t *frame_size, uint16_t stream_time_min_ms, uint32_t *min_audio_data_len);
 static bool xraudio_in_aop_adjust_apply(int32_t *buffer, uint32_t sample_qty_frame, int8_t input_aop_adjust_shift);
@@ -505,7 +506,8 @@ static const xraudio_msg_handler_t g_xraudio_msg_handlers[XRAUDIO_MAIN_QUEUE_MSG
    xraudio_msg_thread_poll,
    xraudio_msg_power_mode,
    xraudio_msg_privacy_mode,
-   xraudio_msg_privacy_mode_get
+   xraudio_msg_privacy_mode_get,
+   xraudio_msg_capture_params_set
 };
 
 #ifdef MASK_FIRST_WRITE_DELAY
@@ -2032,6 +2034,42 @@ void xraudio_msg_privacy_mode_get(xraudio_thread_state_t *state, void *msg) {
          *(privacy_mode_get->result) = result;
       }
       sem_post(privacy_mode_get->semaphore);
+   }
+}
+
+
+void xraudio_msg_capture_params_set(xraudio_thread_state_t *state, void *msg) {
+   xraudio_main_queue_msg_capture_params_set_t *capture_params_set = (xraudio_main_queue_msg_capture_params_set_t *)msg;
+
+   xraudio_result_t result = XRAUDIO_RESULT_OK;
+
+   xraudio_internal_capture_params_t *capture_params = &capture_params_set->capture_params;
+
+   if(state->record.capture_internal.dir_path != NULL) {
+      free(state->record.capture_internal.dir_path);
+   }
+
+   if(capture_params->enable) {
+      XLOGD_INFO("internal capture dir path <%s> file qty max <%u> file size max <%u>", capture_params->dir_path, capture_params->file_qty_max, capture_params->file_size_max);
+      state->record.capture_internal.enabled                 = capture_params->enable;
+      state->record.capture_internal.dir_path                = strdup(capture_params->dir_path);
+      state->record.capture_internal.file_qty_max            = capture_params->file_qty_max;
+      state->record.capture_internal.file_size_max           = capture_params->file_size_max;
+      state->record.capture_internal.file_index              = xraudio_capture_next_file_index(capture_params->dir_path, capture_params->file_qty_max);
+   } else {
+      XLOGD_INFO("internal capture disabled");
+      state->record.capture_internal.enabled                 = false;
+      state->record.capture_internal.dir_path                = NULL;
+      state->record.capture_internal.file_qty_max            = 0;
+      state->record.capture_internal.file_size_max           = 0;
+      state->record.capture_internal.file_index              = 0;
+   }
+
+   if(capture_params_set->semaphore != NULL) {
+      if(capture_params_set->result != NULL) {
+         *(capture_params_set->result) = result;
+      }
+      sem_post(capture_params_set->semaphore);
    }
 }
 

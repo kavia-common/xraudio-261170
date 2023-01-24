@@ -729,51 +729,64 @@ xraudio_result_t xraudio_internal_capture_params_set(xraudio_object_t object, xr
    }
 
    XRAUDIO_API_MUTEX_LOCK();
-   if(obj->opened) {
-      XLOGD_ERROR("capture params must be set before calling open.");
-      XRAUDIO_API_MUTEX_UNLOCK();
-      return(XRAUDIO_RESULT_ERROR_OPEN);
-   }
    xraudio_result_t result = XRAUDIO_RESULT_OK;
 
-   if(!params->enable) { // Nothing to do
+   if(!params->enable) {
       XLOGD_INFO("disabled");
-      XRAUDIO_API_MUTEX_UNLOCK();
-      return(result);
-   }
+   } else { // Check other input params
+      if(params->file_qty_max == 0 || params->file_size_max < 4096) {
+         XLOGD_ERROR("invalid params - file qty max <%u> file size max <%u>", params->file_qty_max, params->file_size_max);
+         XRAUDIO_API_MUTEX_UNLOCK();
+         return(XRAUDIO_RESULT_ERROR_PARAMS);
+      }
 
-   if(params->file_qty_max == 0 || params->file_size_max < 4096) {
-      XLOGD_ERROR("invalid params - file qty max <%u> file size max <%u>", params->file_qty_max, params->file_size_max);
-      XRAUDIO_API_MUTEX_UNLOCK();
-      return(XRAUDIO_RESULT_ERROR_PARAMS);
-   }
+      if(params->dir_path == NULL) {
+         XLOGD_ERROR("Null dir path");
+         XRAUDIO_API_MUTEX_UNLOCK();
+         return(XRAUDIO_RESULT_ERROR_PARAMS);
+      }
 
-   if(params->dir_path == NULL) {
-      XLOGD_ERROR("Null dir path");
-      XRAUDIO_API_MUTEX_UNLOCK();
-      return(XRAUDIO_RESULT_ERROR_PARAMS);
-   }
+      struct stat stats;
 
-   struct stat stats;
+      errno = 0;
+      int rc = stat(params->dir_path, &stats);
 
-   errno = 0;
-   int rc = stat(params->dir_path, &stats);
-
-   if(rc < 0) {
-      int errsv = errno;
-      XLOGD_ERROR("invalid params - dir path <%s> stat error <%s>", params->dir_path, strerror(errsv));
-      XRAUDIO_API_MUTEX_UNLOCK();
-      return(XRAUDIO_RESULT_ERROR_PARAMS);
-   }
-   if(!S_ISDIR(stats.st_mode)) { // dir doesn't exist or isn't writable
-      XLOGD_ERROR("invalid params - dir path <%s>", params->dir_path);
-      XRAUDIO_API_MUTEX_UNLOCK();
-      return(XRAUDIO_RESULT_ERROR_PARAMS);
+      if(rc < 0) {
+         int errsv = errno;
+         XLOGD_ERROR("invalid params - dir path <%s> stat error <%s>", params->dir_path, strerror(errsv));
+         XRAUDIO_API_MUTEX_UNLOCK();
+         return(XRAUDIO_RESULT_ERROR_PARAMS);
+      }
+      if(!S_ISDIR(stats.st_mode)) { // dir doesn't exist or isn't writable
+         XLOGD_ERROR("invalid params - dir path <%s>", params->dir_path);
+         XRAUDIO_API_MUTEX_UNLOCK();
+         return(XRAUDIO_RESULT_ERROR_PARAMS);
+      }
+      XLOGD_INFO("file qty max <%u> file size max <%u> dir path <%s>", params->file_qty_max, params->file_size_max, params->dir_path);
    }
 
    obj->internal_capture_params = *params;
 
-   XLOGD_INFO("file qty max <%u> file size max <%u> dir path <%s>", obj->internal_capture_params.file_qty_max, obj->internal_capture_params.file_size_max, obj->internal_capture_params.dir_path);
+   if(obj->opened) { // Need to send the new params to main thread
+      sem_t semaphore;
+      sem_init(&semaphore, 0, 0);
+
+      xraudio_main_queue_msg_capture_params_set_t msg;
+      msg.header.type    = XRAUDIO_MAIN_QUEUE_MSG_TYPE_CAPTURE_PARAMS_SET;
+      msg.capture_params = obj->internal_capture_params;
+      msg.semaphore      = &semaphore;
+      msg.result         = &result;
+
+      queue_msg_push(obj->msgq_main, (const char*)&msg, sizeof(msg));
+
+      sem_wait(&semaphore);
+      sem_destroy(&semaphore);
+
+      if(result != XRAUDIO_RESULT_OK) {
+         XLOGD_ERROR("unable to set capture params");
+      }
+   }
+
    XRAUDIO_API_MUTEX_UNLOCK();
    return(result);
 }
