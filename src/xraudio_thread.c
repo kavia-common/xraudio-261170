@@ -2235,9 +2235,9 @@ void xraudio_process_mic_data(xraudio_main_thread_params_t *params, xraudio_sess
             }
          }
          switch(eos_event) {
-            case XRAUDIO_EOS_EVENT_ENDOFSPEECH:     event = AUDIO_IN_CALLBACK_EVENT_EOS; break;
-            case XRAUDIO_EOS_EVENT_TIMEOUT_INITIAL: event = AUDIO_IN_CALLBACK_EVENT_EOS_TIMEOUT_INITIAL; break;
-            case XRAUDIO_EOS_EVENT_TIMEOUT_END:     event = AUDIO_IN_CALLBACK_EVENT_EOS_TIMEOUT_END; break;
+            case XRAUDIO_EOS_EVENT_ENDOFSPEECH:     event = AUDIO_IN_CALLBACK_EVENT_EOS; instance->eos_vad_forced = false; break;
+            case XRAUDIO_EOS_EVENT_TIMEOUT_INITIAL: event = AUDIO_IN_CALLBACK_EVENT_EOS_TIMEOUT_INITIAL; instance->eos_vad_forced = false; break;
+            case XRAUDIO_EOS_EVENT_TIMEOUT_END:     event = AUDIO_IN_CALLBACK_EVENT_EOS_TIMEOUT_END; instance->eos_vad_forced = false; break;
             case XRAUDIO_EOS_EVENT_END_OF_WAKEWORD: instance->eos_vad_forced = false; break;
             case XRAUDIO_EOS_EVENT_NONE:
             case XRAUDIO_EOS_EVENT_STARTOFSPEECH: 
@@ -2666,6 +2666,11 @@ int xraudio_in_write_to_keyword_detector(xraudio_devices_input_t source, xraudio
       if(instance->eos_event == XRAUDIO_EOS_EVENT_END_OF_WAKEWORD) {
          // EOS reports end of wake word. Adjust end of wakeword result then proceed with reporting keyword detection event
          detector->result.endpoints.begin -= instance->eos_end_of_wake_word_samples;
+      } else if((instance->eos_event == XRAUDIO_EOS_EVENT_ENDOFSPEECH) ||
+            (instance->eos_event == XRAUDIO_EOS_EVENT_TIMEOUT_INITIAL) ||
+            (instance->eos_event == XRAUDIO_EOS_EVENT_TIMEOUT_END)) {
+         // In rare cases other EOS events may occur while waiting for end of wakeword. Handle these cases so FFV continues to work
+         XLOGD_DEBUG("Unexpected EOS event occurred while waiting for end of wakeword <%s>", xraudio_eos_event_str(instance->eos_event));
       } else if(instance->eos_vad_forced) {
          // wait to report detection event until end of wake word (vad forced flag is cleared)
          detector->post_frame_count_trigger--;     // correct for extra count while looping
