@@ -567,11 +567,11 @@ const char *     xraudio_stream_latency_mode_str(xraudio_stream_latency_mode_t l
 
 /// @brief Generate a wave file header
 /// @details Generate a wave header at the memory location specified by the header parameter using the specified audio_format, num_channels, sample_rate, bits_per_sample and pcm_data_size parameters.
-void             xraudio_wave_header_gen(uint8_t *header, uint16_t audio_format, uint16_t num_channels, uint32_t sample_rate, uint16_t bits_per_sample, uint32_t pcm_data_size);
+void             xraudio_wave_header_gen(uint8_t *header, uint16_t audio_format, uint16_t num_channels, uint32_t sample_rate, uint16_t bits_per_sample, uint32_t pcm_data_size, uint32_t padding);
 /// @brief Parse a wave header
 /// @details Parse the wave header at the beginning of the specified fh or memory location (header, size) and return the offset to the beginning of audio data or -1 in case of error.
 /// The details of the audio format are written into the location specified by the format parameter.
-int32_t          xraudio_container_header_parse_wave(FILE *fh, const uint8_t *header, uint32_t size, xraudio_output_format_t *format, uint32_t *data_length);
+int32_t          xraudio_container_header_parse_wave(int fd, const uint8_t *header, uint32_t size, xraudio_output_format_t *format, uint32_t *data_length);
 
 #ifdef __cplusplus
 }

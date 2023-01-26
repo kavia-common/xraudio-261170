@@ -48,6 +48,15 @@ AC_ARG_ENABLE([resourcemgmt],
 esac],[resourcemgmt=false])
 AM_CONDITIONAL([XRAUDIO_RESOURCE_MGMT], [test x$resourcemgmt = xtrue])
 
+AC_ARG_ENABLE([curtail],
+[  --enable-curtail    Turn on curtail support],
+[case "${enableval}" in
+  yes) curtail=true ;;
+  no)  curtail=false ;;
+  *) AC_MSG_ERROR([bad value ${enableval} for --enable-curtail]) ;;
+esac],[curtail=false])
+AM_CONDITIONAL([CURTAIL_ENABLED], [test x$curtail = xtrue])
+
 AC_ARG_ENABLE([mic_tap],
 [  --enable-mic_tap    Turn on Microphone Tap support],
 [case "${enableval}" in

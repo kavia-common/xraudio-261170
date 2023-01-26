@@ -59,6 +59,7 @@
 #endif
 
 #define WAVE_HEADER_SIZE_MIN              (44)
+#define WAVE_HEADER_PADDING_MAX           (32) // 8 + 24-bit * 8 channels max
 #define XRAUDIO_MSG_QUEUE_MSG_MAX         (10)
 #define XRAUDIO_MSG_QUEUE_MSG_SIZE_MAX    (sizeof(xraudio_queue_msg_record_start_t))
 #define XRAUDIO_FIFO_NAME_LENGTH_MAX      (64)
@@ -79,6 +80,9 @@
 #define XRAUDIO_OUTPUT_FRAME_PERIOD (20)    // in milliseconds
 
 #define XRAUDIO_IN_AOP_ADJ_DB_TO_SHIFT(x)    ((int8_t)roundf((x) / 6.02)) // 6 dB per bit shift
+
+#define XRAUDIO_CAPTURE_FILE_FLAGS (O_WRONLY | O_CREAT | O_TRUNC)
+#define XRAUDIO_CAPTURE_FILE_MODE  (S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH)
 
 typedef enum {
    XRAUDIO_MAIN_QUEUE_MSG_TYPE_RECORD_IDLE_START               = 0,
@@ -231,7 +235,7 @@ typedef struct {
    void *                          param;
    sem_t *                         semaphore;
    uint8_t                         frame_group_qty;
-   FILE *                          fh;
+   int                             fd;
    xraudio_sample_t *              audio_buf_samples;
    unsigned long                   audio_buf_sample_qty;
    int                             fifo_audio_data[XRAUDIO_FIFO_QTY_MAX];
@@ -311,7 +315,7 @@ typedef struct {
    audio_out_callback_t            callback;
    void *                          param;
    sem_t *                         semaphore;
-   FILE *                          fh;
+   int                             fd;
    const unsigned char *           audio_buf;
    unsigned long                   audio_buf_size;
    int                             pipe;

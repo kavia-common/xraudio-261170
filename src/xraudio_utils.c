@@ -52,7 +52,7 @@ void xraudio_get_log_time(char *log_buffer) {
 }
 #endif
 
-void xraudio_wave_header_gen(uint8_t *header, uint16_t audio_format, uint16_t num_channels, uint32_t sample_rate, uint16_t bits_per_sample, uint32_t pcm_data_size) {
+void xraudio_wave_header_gen(uint8_t *header, uint16_t audio_format, uint16_t num_channels, uint32_t sample_rate, uint16_t bits_per_sample, uint32_t pcm_data_size, uint32_t padding) {
    uint32_t byte_rate      = sample_rate * num_channels * bits_per_sample / 8;
    uint32_t chunk_size     = pcm_data_size + 36;
    uint16_t block_align    = num_channels * bits_per_sample / 8;
@@ -93,14 +93,30 @@ void xraudio_wave_header_gen(uint8_t *header, uint16_t audio_format, uint16_t nu
    header[33] = (uint8_t)(block_align >> 8);
    header[34] = (uint8_t)(bits_per_sample);
    header[35] = (uint8_t)(bits_per_sample >> 8);
-   header[36] = 'd';
-   header[37] = 'a';
-   header[38] = 't';
-   header[39] = 'a';
-   header[40] = (uint8_t)(pcm_data_size);
-   header[41] = (uint8_t)(pcm_data_size >> 8);
-   header[42] = (uint8_t)(pcm_data_size >> 16);
-   header[43] = (uint8_t)(pcm_data_size >> 24);
+
+   uint32_t i = 36;
+   if(padding >= 8) {
+      padding -= 8;
+      header[i++] = 'p';
+      header[i++] = 'a';
+      header[i++] = 'd';
+      header[i++] = ' ';
+      header[i++] = (uint8_t)(padding);
+      header[i++] = (uint8_t)(padding >> 8);
+      header[i++] = (uint8_t)(padding >> 16);
+      header[i++] = (uint8_t)(padding >> 24);
+      for(uint32_t index = 0; index < padding; index++) {
+         header[i++] = 0;
+      }
+   }
+   header[i++] = 'd';
+   header[i++] = 'a';
+   header[i++] = 't';
+   header[i++] = 'a';
+   header[i++] = (uint8_t)(pcm_data_size);
+   header[i++] = (uint8_t)(pcm_data_size >> 8);
+   header[i++] = (uint8_t)(pcm_data_size >> 16);
+   header[i++] = (uint8_t)(pcm_data_size >> 24);
 }
 
 const char *xraudio_invalid_return(int value) {

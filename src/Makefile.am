@@ -30,11 +30,17 @@ if XRAUDIO_RESOURCE_MGMT
 libxraudio_la_SOURCES += xraudio_resource.c
 endif
 
+libxraudio_la_CFLAGS  = 
+
 if MICROPHONE_TAP_ENABLED
-libxraudio_la_CFLAGS  = -DMICROPHONE_TAP_ENABLED
+libxraudio_la_CFLAGS  += -DMICROPHONE_TAP_ENABLED
 endif
 
 libxraudio_la_LDFLAGS = -Wl,-whole-archive -lxraudio-hal -Wl,-no-whole-archive
+
+if CURTAIL_ENABLED
+libxraudio_la_CFLAGS  += -DCURTAIL_ENABLED
+endif
 
 noinst_PROGRAMS      = xraudio_main
 xraudio_main_SOURCES = xraudio_main.c

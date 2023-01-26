@@ -28,6 +28,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <sys/param.h>
@@ -144,9 +145,14 @@ typedef struct {
 } xraudio_keyword_detector_t;
 
 typedef struct {
-   FILE *                  fh;
+   int                     fd;
    uint32_t                audio_data_size;
    xraudio_input_format_t  format;
+   bool                    has_header;
+   #ifdef CURTAIL_ENABLED
+   bool                    header_truncated;
+   uint32_t                logical_block_size;
+   #endif
 } xraudio_capture_file_t;
 
 typedef struct {
@@ -223,7 +229,7 @@ struct xraudio_session_record_inst_t {
    uint32_t                      frame_size_out;
    uint8_t                       frame_group_qty;
 
-   FILE *                        fh;
+   int                           fd;
    xraudio_sample_t *            audio_buf_samples;
    uint32_t                      audio_buf_sample_qty;
    uint32_t                      audio_buf_index;
@@ -317,7 +323,7 @@ typedef struct {
    void *                    param;
    sem_t *                   semaphore;
    xraudio_output_format_t   format;
-   FILE *                    fh;
+   int                       fd;
    const unsigned char *     audio_buf;
    uint32_t                  audio_buf_size;
    uint32_t                  audio_buf_index;
@@ -420,8 +426,8 @@ static int  xraudio_out_write_silence(xraudio_main_thread_params_t *params, xrau
 static void xraudio_out_sound_intensity_transfer(xraudio_main_thread_params_t *params, xraudio_session_playback_t *session);
 static int  xraudio_out_write_hal(xraudio_main_thread_params_t *params, xraudio_session_playback_t *session, unsigned char *buffer, unsigned long frame_size);
 
-static void xraudio_record_container_process_begin(FILE *fh, xraudio_container_t container);
-static void xraudio_record_container_process_end(FILE *fh, xraudio_input_format_t format, unsigned long audio_data_size);
+static void xraudio_record_container_process_begin(xraudio_capture_file_t *capture_file);
+static void xraudio_record_container_process_end(int fd, xraudio_input_format_t format, unsigned long audio_data_size, bool header_truncated);
 static void xraudio_in_capture_internal_input_begin(xraudio_input_format_t *native, xraudio_input_format_t *decoded, xraudio_capture_internal_t *capture_internal, xraudio_capture_instance_t *capture_instance, const char *stream_id);
 static void xraudio_in_capture_internal_end(xraudio_capture_instance_t *capture_instance);
 static int  xraudio_in_capture_internal_to_file(xraudio_session_record_t *session, uint8_t *data_in, uint32_t data_size, xraudio_capture_file_t *capture_file);
@@ -441,6 +447,7 @@ static void xraudio_samples_convert_int32_fp32(int32_t *int32buf, float *fp32buf
 static int      xraudio_capture_file_filter_all(const struct dirent *name);
 static int      xraudio_capture_file_filter_by_index(const struct dirent *name);
 static uint32_t xraudio_capture_next_file_index(const char *dir_path, uint32_t file_qty_max);
+static bool     xraudio_capture_file_index_in_use(const char *dir_path, uint32_t index);
 static void     xraudio_capture_file_delete(const char *dir_path, uint32_t index);
 static time_t   xraudio_get_file_timestamp(char *filename);
 
@@ -482,6 +489,9 @@ static void xraudio_msg_capture_params_set(xraudio_thread_state_t *state, void *
 
 static void xraudio_encoding_parameters_get(xraudio_input_format_t *format, uint32_t frame_duration, uint32_t *frame_size, uint16_t stream_time_min_ms, uint32_t *min_audio_data_len);
 static bool xraudio_in_aop_adjust_apply(int32_t *buffer, uint32_t sample_qty_frame, int8_t input_aop_adjust_shift);
+#ifdef CURTAIL_ENABLED
+static void xraudio_capture_file_size_max_verify(uint32_t *file_size_max);
+#endif
 
 static const xraudio_msg_handler_t g_xraudio_msg_handlers[XRAUDIO_MAIN_QUEUE_MSG_TYPE_INVALID] = {
    xraudio_msg_record_idle_start,
@@ -581,7 +591,7 @@ void *xraudio_main_thread(void *param) {
       instance->frame_group_qty        = XRAUDIO_INPUT_DEFAULT_FRAME_GROUP_QTY;
       instance->mode_changed           = false;
       instance->record_callback        = NULL;
-      instance->fh                     = NULL;
+      instance->fd                     = -1;
       instance->audio_buf_samples      = NULL;
       instance->audio_buf_sample_qty   = 0;
       instance->audio_buf_index        = 0;
@@ -620,14 +630,14 @@ void *xraudio_main_thread(void *param) {
       instance->raw_mic_frame_skip           = 0;
 
       instance->capture_internal.active                  = false;
-      instance->capture_internal.native.fh               = NULL;
+      instance->capture_internal.native.fd               = -1;
       instance->capture_internal.native.audio_data_size  = 0;
       instance->capture_internal.native.format           = (xraudio_input_format_t) { .container   = XRAUDIO_CONTAINER_INVALID,
                                                                                       .encoding    = XRAUDIO_ENCODING_INVALID,
                                                                                       .sample_rate = XRAUDIO_INPUT_DEFAULT_SAMPLE_RATE,
                                                                                       .sample_size = XRAUDIO_INPUT_DEFAULT_SAMPLE_SIZE,
                                                                                       .channel_qty = XRAUDIO_INPUT_DEFAULT_CHANNEL_QTY };
-      instance->capture_internal.decoded.fh              = NULL;
+      instance->capture_internal.decoded.fd              = -1;
       instance->capture_internal.decoded.audio_data_size = 0;
       instance->capture_internal.decoded.format          = (xraudio_input_format_t) { .container   = XRAUDIO_CONTAINER_INVALID,
                                                                                       .encoding    = XRAUDIO_ENCODING_INVALID,
@@ -687,6 +697,10 @@ void *xraudio_main_thread(void *param) {
       state.record.capture_internal.file_qty_max            = state.params.internal_capture_params.file_qty_max;
       state.record.capture_internal.file_size_max           = state.params.internal_capture_params.file_size_max;
       state.record.capture_internal.file_index              = xraudio_capture_next_file_index(state.params.internal_capture_params.dir_path, state.params.internal_capture_params.file_qty_max);
+
+      #ifdef CURTAIL_ENABLED
+      xraudio_capture_file_size_max_verify(&state.record.capture_internal.file_size_max);
+      #endif
    } else {
       XLOGD_INFO("internal capture disabled");
       state.record.capture_internal.enabled                 = false;
@@ -725,7 +739,7 @@ void *xraudio_main_thread(void *param) {
                                                                      .sample_rate = XRAUDIO_INPUT_DEFAULT_SAMPLE_RATE,
                                                                      .sample_size = XRAUDIO_INPUT_DEFAULT_SAMPLE_SIZE,
                                                                      .channel_qty = XRAUDIO_INPUT_DEFAULT_CHANNEL_QTY };
-   state.playback.fh                   = NULL;
+   state.playback.fd                   = -1;
    state.playback.audio_buf            = NULL;
    state.playback.audio_buf_size       = 0;
    state.playback.audio_buf_index      = 0;
@@ -832,7 +846,7 @@ void *xraudio_main_thread(void *param) {
          if(FD_ISSET(state.record.fd, &rfds)) {
             uint64_t val;
             errno = 0;
-            int rc = read(state.record.fd, &val, sizeof(val));
+            ssize_t rc = read(state.record.fd, &val, sizeof(val));
             if(rc != sizeof(val)) {
                if(rc < 0) {
                   int errsv = errno;
@@ -910,7 +924,7 @@ void xraudio_msg_record_idle_start(xraudio_thread_state_t *state, void *msg) {
    instance->source                        = XRAUDIO_DEVICE_INPUT_NONE;
    instance->frame_group_qty               = XRAUDIO_INPUT_DEFAULT_FRAME_GROUP_QTY;
    instance->frame_size_out                = 0;
-   instance->fh                            = NULL;
+   instance->fd                            = -1;
    instance->audio_buf_samples             = NULL;
    instance->audio_buf_sample_qty          = 0;
    instance->data_callback                 = NULL;
@@ -1029,7 +1043,7 @@ void xraudio_msg_record_start(xraudio_thread_state_t *state, void *msg) {
    instance->semaphore                     = record->semaphore;
 
    instance->source                        = record->source;
-   instance->fh                            = record->fh;
+   instance->fd                            = record->fd;
    instance->audio_buf_samples             = record->audio_buf_samples;
    instance->audio_buf_sample_qty          = record->audio_buf_sample_qty;
    instance->data_callback                 = record->data_callback;
@@ -1251,7 +1265,7 @@ void xraudio_msg_record_start(xraudio_thread_state_t *state, void *msg) {
    }
    if(instance->fifo_audio_data[0] >= 0){ // Stream to pipe
       instance->record_callback = xraudio_in_write_to_pipe;
-   } else if(instance->fh != NULL) { // Record to file
+   } else if(instance->fd >= 0) { // Record to file
       instance->record_callback = xraudio_in_write_to_file;
    } else if(instance->audio_buf_samples != NULL && instance->audio_buf_sample_qty > 0) { // Record to memory
       instance->record_callback = xraudio_in_write_to_memory;
@@ -1298,10 +1312,10 @@ void xraudio_msg_record_stop(xraudio_thread_state_t *state, void *msg) {
       // Flush any partial data
       xraudio_in_flush(stop->source, &state->params, &state->record, instance);
 
-      if(instance->fh != NULL) { // Record to file
-         xraudio_record_container_process_end(instance->fh, instance->format_out, instance->audio_buf_index);
+      if(instance->fd >= 0) { // Record to file
+         xraudio_record_container_process_end(instance->fd, instance->format_out, instance->audio_buf_index, false);
       }
-      instance->fh                        = NULL;
+      instance->fd                        = -1;
       instance->audio_buf_samples         = NULL;
       instance->audio_buf_sample_qty      = 0;
       instance->data_callback             = NULL;
@@ -1387,27 +1401,27 @@ void xraudio_msg_capture_start(xraudio_thread_state_t *state, void *msg) {
    snprintf(state->record.capture_session.audio_file_path, sizeof(state->record.capture_session.audio_file_path), "%s", capture->audio_file_path);
    state->record.capture_session.raw_mic_enable  = capture->raw_mic_enable;
 
-   // Set fh to NULL in case they weren't closed
+   // Set fd to NULL in case they weren't closed
    for(uint8_t chan = 0; chan < XRAUDIO_INPUT_SUPERFRAME_MAX_CHANNEL_QTY; chan++) {
-      if(state->record.capture_session.input[chan].file.fh) {
-         fclose(state->record.capture_session.input[chan].file.fh);
-         state->record.capture_session.input[chan].file.fh = NULL;
+      if(state->record.capture_session.input[chan].file.fd >= 0) {
+         close(state->record.capture_session.input[chan].file.fd);
+         state->record.capture_session.input[chan].file.fd = -1;
       }
 
       if(chan < XRAUDIO_INPUT_MAX_CHANNEL_QTY) {
-         if(state->record.capture_session.kwd[chan].file.fh) {
-            fclose(state->record.capture_session.kwd[chan].file.fh);
-            state->record.capture_session.kwd[chan].file.fh = NULL;
+         if(state->record.capture_session.kwd[chan].file.fd >= 0) {
+            close(state->record.capture_session.kwd[chan].file.fd);
+            state->record.capture_session.kwd[chan].file.fd = -1;
          }
-         if(state->record.capture_session.eos[chan].file.fh) {
-            fclose(state->record.capture_session.eos[chan].file.fh);
-            state->record.capture_session.eos[chan].file.fh = NULL;
+         if(state->record.capture_session.eos[chan].file.fd >= 0) {
+            close(state->record.capture_session.eos[chan].file.fd);
+            state->record.capture_session.eos[chan].file.fd = -1;
          }
       }
    }
-   if(state->record.capture_session.output.file.fh) {
-      fclose(state->record.capture_session.output.file.fh);
-      state->record.capture_session.output.file.fh = NULL;
+   if(state->record.capture_session.output.file.fd >= 0) {
+      close(state->record.capture_session.output.file.fd);
+      state->record.capture_session.output.file.fd = -1;
    }
 
    uint8_t chan_qty = (capture->capture_type & XRAUDIO_CAPTURE_INPUT_ALL) ? XRAUDIO_INPUT_SUPERFRAME_MAX_CHANNEL_QTY : 1;
@@ -1435,17 +1449,19 @@ void xraudio_msg_capture_start(xraudio_thread_state_t *state, void *msg) {
       snprintf(filename, sizeof(filename), "%s%s%u%s", capture->audio_file_path, "_input_", chan, extension);
 
       errno = 0;
-      capture_file->fh = fopen(filename, "w");
-      if(NULL == capture_file->fh) {
+      capture_file->fd = open(filename, XRAUDIO_CAPTURE_FILE_FLAGS, XRAUDIO_CAPTURE_FILE_MODE);
+      if(capture_file->fd < 0) {
          int errsv = errno;
          XLOGD_ERROR("Unable to open file <%s> <%s>", filename, strerror(errsv));
       } else if(capture->container == XRAUDIO_CONTAINER_WAV) { // Write space for the wave header (need to know pcm data size so generate at the end of recording)
          uint8_t header[WAVE_HEADER_SIZE_MIN];
          memset(header, 0, WAVE_HEADER_SIZE_MIN);
 
-         size_t bytes_written = fwrite(header, 1, sizeof(header), capture_file->fh);
+         errno = 0;
+         ssize_t bytes_written = write(capture_file->fd, header, sizeof(header));
          if(bytes_written != sizeof(header)) {
-            XLOGD_ERROR("Error (%zd)", bytes_written);
+            int errsv = errno;
+            XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
          }
       }
 
@@ -1467,17 +1483,19 @@ void xraudio_msg_capture_start(xraudio_thread_state_t *state, void *msg) {
          snprintf(filename, sizeof(filename), "%s%s%u%s", capture->audio_file_path, "_kwd_", chan, extension);
 
          errno = 0;
-         capture_file->fh = fopen(filename, "w");
-         if(NULL == capture_file->fh) {
+         capture_file->fd = open(filename, XRAUDIO_CAPTURE_FILE_FLAGS, XRAUDIO_CAPTURE_FILE_MODE);
+         if(capture_file->fd < 0) {
             int errsv = errno;
             XLOGD_ERROR("Unable to open file <%s> <%s>", filename, strerror(errsv));
          } else if(capture->container == XRAUDIO_CONTAINER_WAV) { // Write space for the wave header (need to know pcm data size so generate at the end of recording)
             uint8_t header[WAVE_HEADER_SIZE_MIN];
             memset(header, 0, WAVE_HEADER_SIZE_MIN);
 
-            size_t bytes_written = fwrite(header, 1, sizeof(header), capture_file->fh);
+            errno = 0;
+            ssize_t bytes_written = write(capture_file->fd, header, sizeof(header));
             if(bytes_written != sizeof(header)) {
-               XLOGD_ERROR("Error (%zd)", bytes_written);
+               int errsv = errno;
+               XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
             }
          }
 
@@ -1495,17 +1513,19 @@ void xraudio_msg_capture_start(xraudio_thread_state_t *state, void *msg) {
          snprintf(filename, sizeof(filename), "%s%s%u%s", capture->audio_file_path, "_eos_", chan, extension);
 
          errno = 0;
-         capture_file->fh = fopen(filename, "w");
-         if(NULL == capture_file->fh) {
+         capture_file->fd = open(filename, XRAUDIO_CAPTURE_FILE_FLAGS, XRAUDIO_CAPTURE_FILE_MODE);
+         if(capture_file->fd < 0) {
             int errsv = errno;
             XLOGD_ERROR("Unable to open file <%s> <%s>", filename, strerror(errsv));
          } else if(capture->container == XRAUDIO_CONTAINER_WAV) { // Write space for the wave header (need to know pcm data size so generate at the end of recording)
             uint8_t header[WAVE_HEADER_SIZE_MIN];
             memset(header, 0, WAVE_HEADER_SIZE_MIN);
 
-            size_t bytes_written = fwrite(header, 1, sizeof(header), capture_file->fh);
+            errno = 0;
+            ssize_t bytes_written = write(capture_file->fd, header, sizeof(header));
             if(bytes_written != sizeof(header)) {
-               XLOGD_ERROR("Error (%zd)", bytes_written);
+               int errsv = errno;
+               XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
             }
          }
 
@@ -1525,17 +1545,19 @@ void xraudio_msg_capture_start(xraudio_thread_state_t *state, void *msg) {
       snprintf(filename, sizeof(filename), "%s%s%s", capture->audio_file_path, "_output", extension);
 
       errno = 0;
-      capture_file->fh = fopen(filename, "w");
-      if(NULL == capture_file->fh) {
+      capture_file->fd = open(filename, XRAUDIO_CAPTURE_FILE_FLAGS, XRAUDIO_CAPTURE_FILE_MODE);
+      if(capture_file->fd < 0) {
          int errsv = errno;
          XLOGD_ERROR("Unable to open file <%s> <%s>", filename, strerror(errsv));
       } else if(capture->container == XRAUDIO_CONTAINER_WAV) { // Write space for the wave header (need to know pcm data size so generate at the end of recording)
          uint8_t header[WAVE_HEADER_SIZE_MIN];
          memset(header, 0, WAVE_HEADER_SIZE_MIN);
 
-         size_t bytes_written = fwrite(header, 1, sizeof(header), capture_file->fh);
+         errno = 0;
+         ssize_t bytes_written = write(capture_file->fd, header, sizeof(header));
          if(bytes_written != sizeof(header)) {
-            XLOGD_ERROR("Error (%zd)", bytes_written);
+            int errsv = errno;
+            XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
          }
       }
 
@@ -1569,23 +1591,23 @@ void xraudio_msg_capture_stop(xraudio_thread_state_t *state, void *msg) {
       xraudio_capture_point_t *kwd   = &state->record.capture_session.kwd[chan];
       xraudio_capture_point_t *eos   = &state->record.capture_session.eos[chan];
 
-      if(input->file.fh != NULL) {
-         xraudio_record_container_process_end(input->file.fh, input->file.format, input->file.audio_data_size);
-         fclose(input->file.fh);
-         input->file.fh = NULL;
+      if(input->file.fd >= 0) {
+         xraudio_record_container_process_end(input->file.fd, input->file.format, input->file.audio_data_size, false);
+         close(input->file.fd);
+         input->file.fd = -1;
       }
 
       if(chan < XRAUDIO_INPUT_MAX_CHANNEL_QTY) {
-         if(kwd->file.fh != NULL) {
-            xraudio_record_container_process_end(kwd->file.fh, kwd->file.format, kwd->file.audio_data_size);
-            fclose(kwd->file.fh);
-            kwd->file.fh = NULL;
+         if(kwd->file.fd >= 0) {
+            xraudio_record_container_process_end(kwd->file.fd, kwd->file.format, kwd->file.audio_data_size, false);
+            close(kwd->file.fd);
+            kwd->file.fd = -1;
          }
 
-         if(eos->file.fh != NULL) {
-            xraudio_record_container_process_end(eos->file.fh, eos->file.format, eos->file.audio_data_size);
-            fclose(eos->file.fh);
-            eos->file.fh = NULL;
+         if(eos->file.fd >= 0) {
+            xraudio_record_container_process_end(eos->file.fd, eos->file.format, eos->file.audio_data_size, false);
+            close(eos->file.fd);
+            eos->file.fd = -1;
          }
          XLOGD_INFO("chan %u: input <%d to %d> kwd <%d to %d> eos <%d to %d>", chan, input->pcm_range.min, input->pcm_range.max, kwd->pcm_range.min, kwd->pcm_range.max, eos->pcm_range.min, eos->pcm_range.max);
       } else {
@@ -1595,10 +1617,10 @@ void xraudio_msg_capture_stop(xraudio_thread_state_t *state, void *msg) {
 
    xraudio_capture_point_t *output = &state->record.capture_session.output;
 
-   if(output->file.fh != NULL) {
-      xraudio_record_container_process_end(output->file.fh, output->file.format, output->file.audio_data_size);
-      fclose(output->file.fh);
-      output->file.fh = NULL;
+   if(output->file.fd >= 0) {
+      xraudio_record_container_process_end(output->file.fd, output->file.format, output->file.audio_data_size, false);
+      close(output->file.fd);
+      output->file.fd = -1;
    }
    XLOGD_INFO("stream output: pcm range <%d to %d>", output->pcm_range.min, output->pcm_range.max);
 
@@ -1629,7 +1651,7 @@ void xraudio_msg_play_idle(xraudio_thread_state_t *state, void *msg) {
    state->playback.callback             = NULL;
    state->playback.param                = NULL;
    state->playback.semaphore            = NULL;
-   state->playback.fh                   = NULL;
+   state->playback.fd                   = -1;
    state->playback.audio_buf            = NULL;
    state->playback.audio_buf_size       = 0;
    state->playback.audio_buf_index      = 0;
@@ -1671,7 +1693,7 @@ void xraudio_msg_play_start(xraudio_thread_state_t *state, void *msg) {
    state->playback.callback             = play->callback;
    state->playback.param                = play->param;
    state->playback.semaphore            = play->semaphore;
-   state->playback.fh                   = play->fh;
+   state->playback.fd                   = play->fd;
    state->playback.audio_buf            = play->audio_buf;
    state->playback.audio_buf_size       = play->audio_buf_size;
    state->playback.audio_buf_index      = 0;
@@ -1730,8 +1752,8 @@ void xraudio_msg_play_stop(xraudio_thread_state_t *state, void *msg) {
    xraudio_queue_msg_play_stop_t *stop = (xraudio_queue_msg_play_stop_t *)msg;
    XLOGD_DEBUG("");
 
-   state->playback.hal_output_obj       = NULL;
-   state->playback.fh                 = NULL;
+   state->playback.hal_output_obj     = NULL;
+   state->playback.fd                 = -1;
    state->playback.audio_buf          = NULL;
    state->playback.audio_buf_size     = 0;
    state->playback.data_callback      = NULL;
@@ -1766,7 +1788,7 @@ void xraudio_msg_detect(xraudio_thread_state_t *state, void *msg) {
    instance->record_callback       = NULL;
    instance->stream_until[0]       = XRAUDIO_INPUT_RECORD_UNTIL_INVALID;
    instance->fifo_audio_data[0]    = -1;
-   instance->fh                    = NULL;
+   instance->fd                    = -1;
    instance->audio_buf_samples     = NULL;
    instance->audio_buf_sample_qty  = 0;
    instance->data_callback         = NULL;
@@ -2056,6 +2078,10 @@ void xraudio_msg_capture_params_set(xraudio_thread_state_t *state, void *msg) {
       state->record.capture_internal.file_qty_max            = capture_params->file_qty_max;
       state->record.capture_internal.file_size_max           = capture_params->file_size_max;
       state->record.capture_internal.file_index              = xraudio_capture_next_file_index(capture_params->dir_path, capture_params->file_qty_max);
+
+      #ifdef CURTAIL_ENABLED
+      xraudio_capture_file_size_max_verify(&state->record.capture_internal.file_size_max);
+      #endif
    } else {
       XLOGD_INFO("internal capture disabled");
       state->record.capture_internal.enabled                 = false;
@@ -2286,7 +2312,7 @@ void xraudio_process_mic_data(xraudio_main_thread_params_t *params, xraudio_sess
             XLOGD_DEBUG("eos_end_of_wake_word_samples <%u>", instance->eos_end_of_wake_word_samples);
          }
       }
-      if(session->capture_session.active && session->capture_session.eos[chan].file.fh) {
+      if(session->capture_session.active && session->capture_session.eos[chan].file.fd >= 0) {
          int rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.eos[chan], &scaled_eos_samples[0], sample_qty_chan);
          if(rc_cap < 0) {
             session->capture_session.active = false;
@@ -2369,8 +2395,8 @@ void xraudio_process_mic_data(xraudio_main_thread_params_t *params, xraudio_sess
          instance->stream_until[index] = XRAUDIO_INPUT_RECORD_UNTIL_INVALID;
       }
 
-      if(instance->fh != NULL) {
-         xraudio_record_container_process_end(instance->fh, instance->format_out, instance->audio_buf_index);
+      if(instance->fd >= 0) {
+         xraudio_record_container_process_end(instance->fd, instance->format_out, instance->audio_buf_index, false);
       }
 
       if(instance->synchronous) {
@@ -2399,7 +2425,7 @@ void xraudio_process_mic_data(xraudio_main_thread_params_t *params, xraudio_sess
          }
       }
       // Clear the session so no further incoming data is processed
-      instance->fh                       = NULL;
+      instance->fd                       = -1;
       instance->audio_buf_samples        = NULL;
       instance->audio_buf_sample_qty     = 0;
       instance->audio_buf_index          = 0;
@@ -2453,7 +2479,7 @@ void xraudio_unpack_multi_int16(xraudio_session_record_t *session, void *buffer_
    for(uint32_t chan = 0; chan < chan_qty; chan++) {
       int16_t *samples = &buffer_in_int16[chan * sample_qty_channel];
       xraudio_unpack_mono_int16(session, samples, &audio_group_int16[chan], &audio_group_fp32[chan], frame_group_index, sample_qty_channel);
-      if(session->capture_session.active && session->capture_session.input[chan].file.fh) {
+      if(session->capture_session.active && session->capture_session.input[chan].file.fd >= 0) {
          int rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.input[chan], samples, sample_qty_channel);
          if(rc_cap < 0) {
             session->capture_session.active = false;
@@ -2491,7 +2517,7 @@ void xraudio_unpack_multi_int32(xraudio_session_record_t *session, void *buffer_
    for(uint32_t chan = 0; chan < chan_qty; chan++) {
       int32_t *samples = &buffer_in_int32[chan * sample_qty_channel];
       xraudio_unpack_mono_int32(session, samples, &audio_group_int16[chan], &audio_group_fp32[chan], frame_group_index, sample_qty_channel);
-      if(session->capture_session.active && session->capture_session.input[chan].file.fh) {
+      if(session->capture_session.active && session->capture_session.input[chan].file.fd >= 0) {
          int rc_cap = xraudio_in_capture_session_to_file_int32(&session->capture_session.input[chan], samples, sample_qty_channel);
          if(rc_cap < 0) {
             session->capture_session.active = false;
@@ -2538,10 +2564,12 @@ int xraudio_in_write_to_file(xraudio_devices_input_t source, xraudio_main_thread
    }
    if(frame_group_index >= instance->frame_group_qty) {
       // Write requested size into file
-      size_t bytes_written = fwrite(frame_buffer, 1, frame_size * frame_group_index, instance->fh);
+      errno = 0;
+      ssize_t bytes_written = write(instance->fd, frame_buffer, frame_size * frame_group_index);
 
       if(bytes_written != (frame_size * frame_group_index)) {
-         XLOGD_ERROR("Error (%zd)", bytes_written);
+         int errsv = errno;
+         XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
          return(-1);
       }
 
@@ -2587,7 +2615,7 @@ int xraudio_in_write_to_keyword_detector(xraudio_devices_input_t source, xraudio
       xraudio_in_write_to_keyword_buffer(detector_chan, &session->frame_buffer_fp32[chan].frames[frame_group_index].samples[0], chan_sample_qty);
 
       if((chan < first_chan_kwd) || (chan > last_chan_kwd)) {
-         if(session->capture_session.active && session->capture_session.kwd[chan].file.fh) {
+         if(session->capture_session.active && session->capture_session.kwd[chan].file.fd >= 0) {
             int rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.kwd[chan], &session->frame_buffer_int16[chan].frames[frame_group_index].samples[0], chan_sample_qty);
             if(rc_cap < 0) {
                session->capture_session.active = false;
@@ -2601,7 +2629,7 @@ int xraudio_in_write_to_keyword_detector(xraudio_devices_input_t source, xraudio
       if(!xraudio_kwd_run(detector->kwd_object, instance_kwd, frame_buffer_fp32, chan_sample_qty, &detected, &scaled_kwd_samples[0])) {
          XLOGD_ERROR("kwd run fail, chan <%u> instance <%u>", chan, instance_kwd);
       }
-      if(session->capture_session.active && session->capture_session.kwd[chan].file.fh) {
+      if(session->capture_session.active && session->capture_session.kwd[chan].file.fd >= 0) {
          int rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.kwd[chan], &scaled_kwd_samples[0], chan_sample_qty);
          if(rc_cap < 0) {
             session->capture_session.active = false;
@@ -2773,12 +2801,12 @@ int xraudio_in_write_to_keyword_detector(xraudio_devices_input_t source, xraudio
                capture_point.pcm_range.max        = PCM_24_BIT_MIN;
                capture_point.pcm_range.min        = PCM_24_BIT_MAX;
                capture_point.file.audio_data_size = 0;
-               capture_point.file.fh              = fopen(filename, "wb+");
-               if(capture_point.file.fh != NULL) {
-                  xraudio_record_container_process_begin(capture_point.file.fh, capture_point.file.format.container);
+               capture_point.file.fd              = open(filename, XRAUDIO_CAPTURE_FILE_FLAGS, XRAUDIO_CAPTURE_FILE_MODE);
+               if(capture_point.file.fd >= 0) {
+                  xraudio_record_container_process_begin(&capture_point.file);
                   xraudio_in_capture_session_to_file_float(&capture_point, samples[0], sample_qty[0]);
-                  xraudio_record_container_process_end(capture_point.file.fh, capture_point.file.format, capture_point.file.audio_data_size);
-                  fclose(capture_point.file.fh);
+                  xraudio_record_container_process_end(capture_point.file.fd, capture_point.file.format, capture_point.file.audio_data_size, false);
+                  close(capture_point.file.fd);
                   XLOGD_INFO("keyword chunk 0 - pcm max <%d> min <%d>", capture_point.pcm_range.max, capture_point.pcm_range.min);
                }
             }
@@ -2787,12 +2815,12 @@ int xraudio_in_write_to_keyword_detector(xraudio_devices_input_t source, xraudio
                capture_point.pcm_range.max        = PCM_24_BIT_MIN;
                capture_point.pcm_range.min        = PCM_24_BIT_MAX;
                capture_point.file.audio_data_size = 0;
-               capture_point.file.fh              = fopen(filename, "wb+");
-               if(capture_point.file.fh != NULL) {
-                  xraudio_record_container_process_begin(capture_point.file.fh, capture_point.file.format.container);
+               capture_point.file.fd              = open(filename, XRAUDIO_CAPTURE_FILE_FLAGS, XRAUDIO_CAPTURE_FILE_MODE);
+               if(capture_point.file.fd >= 0) {
+                  xraudio_record_container_process_begin(&capture_point.file);
                   xraudio_in_capture_session_to_file_float(&capture_point, samples[1], sample_qty[1]);
-                  xraudio_record_container_process_end(capture_point.file.fh, capture_point.file.format, capture_point.file.audio_data_size);
-                  fclose(capture_point.file.fh);
+                  xraudio_record_container_process_end(capture_point.file.fd, capture_point.file.format, capture_point.file.audio_data_size, false);
+                  close(capture_point.file.fd);
                   XLOGD_INFO("keyword chunk 1 - pcm max <%d> min <%d>", capture_point.pcm_range.max, capture_point.pcm_range.min);
                }
             }
@@ -2942,7 +2970,7 @@ int xraudio_in_write_to_memory(xraudio_devices_input_t source, xraudio_main_thre
 }
 
 int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread_params_t *params, xraudio_session_record_t *session, xraudio_session_record_inst_t *instance) {
-   int rc = 0;
+   ssize_t rc   = 0;
    uint8_t chan = (source == XRAUDIO_DEVICE_INPUT_TRI) ? 1 : 0; // default to center channel for TRI beam, otherwise use first channel
    int16_t *frame_buffer_int16 = NULL;
    #ifdef XRAUDIO_DGA_ENABLED
@@ -3033,7 +3061,7 @@ int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread
                   }
                }
             }
-            if(session->capture_session.active && session->capture_session.output.file.fh) {
+            if(session->capture_session.active && session->capture_session.output.file.fd >= 0) {
                int rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.output, chunk_1_samples_int16, chunk_1_sample_qty);
                if(rc_cap < 0) {
                   session->capture_session.active = false;
@@ -3066,7 +3094,7 @@ int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread
                errno = 0;
                rc = write(instance->fifo_audio_data[index], chunk_2_samples_int16, size);
 
-               if(rc != (int)size) {
+               if(rc != size) {
                   int errsv = errno;
                   if(errsv == EAGAIN || errsv == EWOULDBLOCK) { // Data is lost due to insufficient space in the pipe
                      if(instance->callback != NULL){
@@ -3077,7 +3105,7 @@ int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread
                   }
                }
             }
-            if(session->capture_session.active && session->capture_session.output.file.fh) {
+            if(session->capture_session.active && session->capture_session.output.file.fd >= 0) {
                int rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.output, chunk_2_samples_int16, chunk_2_sample_qty);
                if(rc_cap < 0) {
                   session->capture_session.active = false;
@@ -3189,7 +3217,7 @@ int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread
                instance->stream_until[index] = XRAUDIO_INPUT_RECORD_UNTIL_INVALID;
             }
          }
-         if(session->capture_session.active && session->capture_session.output.file.fh) {
+         if(session->capture_session.active && session->capture_session.output.file.fd >= 0) {
             uint32_t sample_qty = data_size / sizeof(int16_t);
 
             int rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.output, data_ptr, sample_qty);
@@ -3295,7 +3323,7 @@ void xraudio_in_sound_intensity_transfer(xraudio_main_thread_params_t *params, x
       buf[1] = direction;
 
       errno = 0;
-      int rc = write(instance->fifo_sound_intensity, buf, sizeof(buf));
+      ssize_t rc = write(instance->fifo_sound_intensity, buf, sizeof(buf));
       if ((rc != sizeof(buf)) && (errno != EWOULDBLOCK)) {
          int errsv = errno;
          XLOGD_ERROR("unable to write fifo %d <%s> : error  %d", instance->fifo_sound_intensity, strerror(errsv), errsv);
@@ -3571,7 +3599,7 @@ void xraudio_process_spkr_data(xraudio_main_thread_params_t *params, xraudio_ses
       session->mode_changed = false;
    }
 
-   if(session->fh != NULL) { // Playback from file
+   if(session->fd >= 0) { // Playback from file
       rc = xraudio_out_write_from_file(params, session, frame_size);
    } else if(session->audio_buf != NULL && session->audio_buf_size > 0) { // Playback from memory
       rc = xraudio_out_write_from_memory(params, session, frame_size);
@@ -3686,27 +3714,28 @@ int xraudio_out_write_from_file(xraudio_main_thread_params_t *params, xraudio_se
    }
 
    // Read requested size into buffer
-   size_t bytes_read = fread(session->frame_buffer, 1, frame_size, session->fh);
-   bool   eof        = false;
+   errno = 0;
+   ssize_t bytes_read = read(session->fd, session->frame_buffer, frame_size);
+   bool    eof        = false;
 
    if(bytes_read != frame_size) {
-      if(feof(session->fh)) { // End of file reached
+      if(bytes_read == 0) { // End of file reached
          XLOGD_DEBUG("EOF");
          eof = true;
       } else { // Error occurred
-         XLOGD_ERROR("Error (%zd)", bytes_read);
+         int errsv = errno;
+         XLOGD_ERROR("Error (%zd) <%s>", bytes_read, strerror(errsv));
          return(-1);
       }
    }
 
-   if(bytes_read > 0)
-   {
-       rc = xraudio_out_write_hal(params, session, session->frame_buffer, bytes_read);
+   if(bytes_read > 0) {
+      rc = xraudio_out_write_hal(params, session, session->frame_buffer, bytes_read);
    }
 
    if(eof) {
-      // Remove fh so that no further reads occur
-      session->fh = NULL;
+      // Remove fd so that no further reads occur
+      session->fd = -1;
    }
 
    return(eof ? 0 : rc);
@@ -3866,24 +3895,29 @@ void xraudio_out_sound_intensity_transfer(xraudio_main_thread_params_t *params, 
    buf[1] = direction;
 
    errno = 0;
-   int rc = write(session->fifo_sound_intensity, buf, sizeof(buf));
+   ssize_t rc = write(session->fifo_sound_intensity, buf, sizeof(buf));
    if(rc != sizeof(buf)) {
       int errsv = errno;
       XLOGD_ERROR("unable to write fifo %d <%s>", rc, strerror(errsv));
    }
 }
 
-void xraudio_record_container_process_begin(FILE *fh, xraudio_container_t container) {
-   switch(container) {
+void xraudio_record_container_process_begin(xraudio_capture_file_t *capture_file) {
+   capture_file->has_header = false;
+   switch(capture_file->format.container) {
       case XRAUDIO_CONTAINER_WAV: {
          // Write space for the wave header (need to know pcm data size so generate at the end of recording)
          uint8_t header[WAVE_HEADER_SIZE_MIN];
          memset(header, 0, WAVE_HEADER_SIZE_MIN);
 
-         size_t bytes_written = fwrite(header, 1, sizeof(header), fh);
+         errno = 0;
+         ssize_t bytes_written = write(capture_file->fd, header, sizeof(header));
          if(bytes_written != sizeof(header)) {
-            XLOGD_ERROR("Error (%zd)", bytes_written);
+            int errsv = errno;
+            XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
+            break;
          }
+         capture_file->has_header = true;
          break;
       }
       default: {
@@ -3892,26 +3926,50 @@ void xraudio_record_container_process_begin(FILE *fh, xraudio_container_t contai
    }
 }
 
-void xraudio_record_container_process_end(FILE *fh, xraudio_input_format_t format, unsigned long audio_data_size) {
+void xraudio_record_container_process_end(int fd, xraudio_input_format_t format, unsigned long audio_data_size, bool header_truncated) {
    switch(format.container) {
       case XRAUDIO_CONTAINER_WAV: {
          // Write wave header
-         int rc = fseek(fh, 0, SEEK_SET);
+         int rc = lseek(fd, 0, SEEK_SET);
          if(rc) {
             int errsv = errno;
             XLOGD_ERROR("Seek <%s>", strerror(errsv));
          } else {
-            uint8_t header[WAVE_HEADER_SIZE_MIN];
+            uint8_t header[WAVE_HEADER_SIZE_MIN + WAVE_HEADER_PADDING_MAX];
             if(format.sample_size > 3) { // Wave files don't seem to support 32-bit PCM so it's converted to 24-bit
                format.sample_size = 3;
             }
 
             XLOGD_DEBUG("write wave header - %u-bit PCM %u hz %u chans %lu bytes", format.sample_size * 8, format.sample_rate, format.channel_qty, audio_data_size);
 
-            xraudio_wave_header_gen(header, 1, format.channel_qty, format.sample_rate, format.sample_size * 8, audio_data_size);
+            uint32_t padding = 0;
+            if(header_truncated) { // File was truncated at the beginning so no header is present
+               uint32_t frame_size       = format.sample_size * format.channel_qty;  // Size of a single audio frame
+               uint32_t partial_size     = audio_data_size % frame_size;             // Number of bytes of partial audio frame at start of the file
+               uint32_t header_size_min  = WAVE_HEADER_SIZE_MIN + 8;                 // Always include padding block for consistency even though it could be eliminated if the data is aligned
 
-            size_t bytes_written = fwrite(header, 1, WAVE_HEADER_SIZE_MIN, fh);
-            if(bytes_written != WAVE_HEADER_SIZE_MIN) {
+               // Calculate integer multiple of frames to drop to make space for the header
+               uint32_t frame_qty   = ((header_size_min - partial_size) + frame_size - 1) / frame_size;
+
+               // Calculate the header size based on the partial frame size + frames to drop
+               uint32_t header_size = (partial_size + (frame_size * frame_qty));
+
+               // Adjust the audio data size based on header + padding size (alignment)
+               audio_data_size -= header_size;
+
+               padding = 8 + header_size - header_size_min;
+               if(padding > WAVE_HEADER_PADDING_MAX) {
+                  XLOGD_ERROR("padding is too big <%u>", padding);
+                  padding = WAVE_HEADER_PADDING_MAX;
+               }
+            }
+
+            xraudio_wave_header_gen(header, 1, format.channel_qty, format.sample_rate, format.sample_size * 8, audio_data_size, padding);
+
+            uint32_t header_size = WAVE_HEADER_SIZE_MIN + padding;
+            errno = 0;
+            ssize_t bytes_written = write(fd, header, header_size);
+            if(bytes_written != header_size) {
                int errsv = errno;
                XLOGD_ERROR("wave header write <%s>", strerror(errsv));
             }
@@ -4023,6 +4081,34 @@ void xraudio_in_capture_internal_input_begin(xraudio_input_format_t *native, xra
          continue;
       }
 
+      // Check to make sure the index we're about to use is not in use and if so find the next available one
+      bool found_next_index = false;
+      for(uint32_t next_file_index = capture_internal->file_index; next_file_index < capture_internal->file_qty_max; next_file_index++) {
+         if(xraudio_capture_file_index_in_use(capture_internal->dir_path, next_file_index)) {
+            XLOGD_WARN("skipping over index <%u>", next_file_index);
+         } else {
+            capture_internal->file_index = next_file_index;
+            found_next_index             = true;
+            break;
+         }
+      }
+      if(!found_next_index) { // Continue search from index 0
+         for(uint32_t next_file_index = 0; next_file_index < capture_internal->file_index; next_file_index++) {
+            if(xraudio_capture_file_index_in_use(capture_internal->dir_path, next_file_index)) {
+               XLOGD_WARN("skipping over index <%u>", next_file_index);
+            } else {
+               capture_internal->file_index = next_file_index;
+               found_next_index             = true;
+               break;
+            }
+         }
+      }
+      if(!found_next_index) { // All files in use
+         XLOGD_ERROR("all capture indexes are in use!");
+         capture_instance->active = false;
+         break;
+      }
+
       if(!xraudio_in_capture_internal_filename_get(filename, capture_internal->dir_path, sizeof(filename), capture->format.encoding, capture_internal->file_index, stream_id)) {
          capture_instance->active = false;
          break;
@@ -4032,20 +4118,47 @@ void xraudio_in_capture_internal_input_begin(xraudio_input_format_t *native, xra
       xraudio_capture_file_delete(capture_internal->dir_path, capture_internal->file_index);
 
       capture->audio_data_size    = 0;
-      capture->format.container = (capture->format.encoding == XRAUDIO_ENCODING_PCM) ? XRAUDIO_CONTAINER_WAV : XRAUDIO_CONTAINER_NONE;
+      capture->format.container = (capture->format.encoding == XRAUDIO_ENCODING_PCM || capture->format.encoding == XRAUDIO_ENCODING_PCM_RAW) ? XRAUDIO_CONTAINER_WAV : XRAUDIO_CONTAINER_NONE;
 
       XLOGD_INFO("%s file <%s> container <%s> encoding <%s> chan_qty <%u> %u Hz %u-bit", (index == 0) ? "native" : "decoded", filename, xraudio_container_str(capture->format.container), xraudio_encoding_str(capture->format.encoding), capture->format.channel_qty, capture->format.sample_rate, (capture->format.sample_size <= 2) ? capture->format.sample_size * 8 : 24 );
 
       errno = 0;
-      capture->fh = fopen(filename, "w");
-      if(NULL == capture->fh) {
+      capture->fd = open(filename, XRAUDIO_CAPTURE_FILE_FLAGS, XRAUDIO_CAPTURE_FILE_MODE);
+      if(capture->fd < 0) {
          int errsv = errno;
          XLOGD_ERROR("Unable to open file <%s> <%s>", filename, strerror(errsv));
          capture_instance->active = false;
          break;
       }
 
-      xraudio_record_container_process_begin(capture->fh, capture->format.container);
+      int rc = flock(capture->fd, LOCK_EX | LOCK_NB);
+      if(rc != 0) {
+         int errsv = errno;
+         XLOGD_ERROR("unable to flock file <%s>", strerror(errsv));
+         capture_instance->active = false;
+         close(capture->fd);
+         capture->fd = -1;
+         break;
+      }
+
+      #ifdef CURTAIL_ENABLED
+      struct stat statbuf;
+
+      rc = fstat(capture->fd, &statbuf);
+      if(rc != 0) {
+         int errsv = errno;
+         XLOGD_ERROR("unable to stat file <%s>", strerror(errsv));
+         capture_instance->active = false;
+         close(capture->fd);
+         capture->fd = -1;
+         break;
+      }
+
+      capture->header_truncated   = false;
+      capture->logical_block_size = statbuf.st_blksize;
+      #endif
+
+      xraudio_record_container_process_begin(capture);
 
       capture_internal->file_index++;
       if(capture_internal->file_index >= capture_internal->file_qty_max) {
@@ -4059,8 +4172,9 @@ void xraudio_in_capture_internal_input_begin(xraudio_input_format_t *native, xra
          if(capture == NULL) {
             continue;
          }
-         if(capture->fh != NULL) {
-            fclose(capture->fh);
+         if(capture->fd >= 0) {
+            close(capture->fd);
+            capture->fd = -1;
          }
       }
    }
@@ -4078,10 +4192,15 @@ void xraudio_in_capture_internal_end(xraudio_capture_instance_t *capture_instanc
       }
 
       // Update container
-      if(capture->fh != NULL) {
-         xraudio_record_container_process_end(capture->fh, capture->format, capture->audio_data_size);
-         fclose(capture->fh);
-         capture->fh = NULL;
+      if(capture->fd >= 0) {
+         #ifdef CURTAIL_ENABLED
+         bool header_truncated = capture->header_truncated;
+         #else
+         bool header_truncated = false;
+         #endif
+         xraudio_record_container_process_end(capture->fd, capture->format, capture->audio_data_size, header_truncated);
+         close(capture->fd);
+         capture->fd = -1;
       }
       capture->audio_data_size = 0;
       capture->format = (xraudio_input_format_t) { .container   = XRAUDIO_CONTAINER_INVALID,
@@ -4107,9 +4226,52 @@ void reorder_samples(uint8_t *dst_buf, uint8_t *src_buf, uint32_t data_size, uin
 
 int xraudio_in_capture_internal_to_file(xraudio_session_record_t *session, uint8_t *data_in, uint32_t data_size, xraudio_capture_file_t *capture_file) {
    // Check for maximum file size
-   if(capture_file->audio_data_size + data_size > session->capture_internal.file_size_max) {
+   uint32_t file_size = capture_file->audio_data_size + WAVE_HEADER_SIZE_MIN;
+
+   if(capture_file->format.container == XRAUDIO_CONTAINER_WAV && capture_file->format.sample_size == 4) { // Only 24-bits are stored so reduce file size accordingly
+      file_size += (data_size * 3) / 4;
+   } else {
+      file_size += data_size;
+   }
+
+   #ifndef CURTAIL_ENABLED
+   if(file_size > session->capture_internal.file_size_max) {
       return(-1);
    }
+   #else
+   if(capture_file->header_truncated) { // Header was truncated so remove it from file size calculation
+      file_size -= WAVE_HEADER_SIZE_MIN;
+   }
+
+   if(file_size > session->capture_internal.file_size_max) {
+      // Free up some space in the file
+      int numblocks = (capture_file->audio_data_size + data_size - session->capture_internal.file_size_max + (capture_file->logical_block_size - 1)) / capture_file->logical_block_size;
+      errno = 0;
+      if(0 > fallocate(capture_file->fd, FALLOC_FL_COLLAPSE_RANGE, 0, capture_file->logical_block_size * numblocks)) {
+         int errsv = errno;
+         XLOGD_ERROR("fallocate failed <%s> fd <%d> block size <%u> qty <%u> file size <%u> data size <%u>", strerror(errsv), capture_file->fd, capture_file->logical_block_size, numblocks, file_size, data_size);
+         return(-1);
+      } else {
+         XLOGD_DEBUG("truncated file from <%u> to <%u> bytes (numblocks: %d)", capture_file->audio_data_size, capture_file->audio_data_size - (capture_file->logical_block_size * numblocks), numblocks);
+
+         if(!capture_file->header_truncated && capture_file->has_header) {
+            capture_file->header_truncated = true;
+            capture_file->audio_data_size -= ((capture_file->logical_block_size * numblocks) - WAVE_HEADER_SIZE_MIN);
+         } else {
+            capture_file->audio_data_size -= (capture_file->logical_block_size * numblocks);
+         }
+
+         // Reset the file pointer to the new end of the file
+         errno = 0;
+         off_t offset_end = lseek(capture_file->fd, 0, SEEK_END);
+         if(offset_end < 0) {
+            int errsv = errno;
+            XLOGD_ERROR("unable to seek end of file <%s>", strerror(errsv));
+            return(-1);
+         }
+      }
+   }
+   #endif
 
    if(capture_file->format.encoding == XRAUDIO_ENCODING_OPUS_XVP || capture_file->format.encoding == XRAUDIO_ENCODING_OPUS) {
       // OPUS packets aren't self delimiting so add the packet size to indicate the size of the next packet
@@ -4117,19 +4279,23 @@ int xraudio_in_capture_internal_to_file(xraudio_session_record_t *session, uint8
       packet_size[0] = (data_size & 0xFF);
       packet_size[1] = (data_size >> 8) & 0xFF;
 
-      size_t size = fwrite(&packet_size, 1, sizeof(packet_size), capture_file->fh);
+      errno = 0;
+      ssize_t size = write(capture_file->fd, &packet_size, sizeof(packet_size));
       if(size != sizeof(packet_size)) {
-         XLOGD_ERROR("Error (%zd)", size);
+         int errsv = errno;
+         XLOGD_ERROR("Error (%zd) <%s>", size, strerror(errsv));
          return(-1);
       }
    }
 
    if(capture_file->format.channel_qty == 1 && capture_file->format.sample_size <= 2) { // single channel 16-bit PCM
       // Write requested size into capture file
-      size_t bytes_written = fwrite(data_in, 1, data_size, capture_file->fh);
+      errno = 0;
+      ssize_t bytes_written = write(capture_file->fd, data_in, data_size);
 
       if(bytes_written != data_size) {
-         XLOGD_ERROR("Error (%zd)", bytes_written);
+         int errsv = errno;
+         XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
          return(-1);
       }
       capture_file->audio_data_size += data_size;
@@ -4167,10 +4333,12 @@ int xraudio_in_capture_internal_to_file(xraudio_session_record_t *session, uint8
             #endif
          }
 
-         size_t bytes_written = fwrite(&tmp_buf[0], 1, data_size, capture_file->fh);
+         errno = 0;
+         ssize_t bytes_written = write(capture_file->fd, &tmp_buf[0], data_size);
 
          if(bytes_written != data_size) {
-            XLOGD_ERROR("Error (%zd)", bytes_written);
+            int errsv = errno;
+            XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
          }
          capture_file->audio_data_size += data_size;
       }
@@ -4246,6 +4414,56 @@ uint32_t xraudio_capture_next_file_index(const char *dir_path, uint32_t file_qty
 
    XLOGD_DEBUG("next file index <%u>", next_file_index);
    return(next_file_index);
+}
+
+bool xraudio_capture_file_index_in_use(const char *dir_path, uint32_t index) {
+   struct dirent **namelist = NULL;
+
+   bool in_use = false;
+
+   // Call once to set the filter up
+   struct dirent filter;
+   filter.d_type = 0xFF; // This is really slick or stupid depending on how you look at it.
+   snprintf(filter.d_name, sizeof(filter.d_name), CAPTURE_INTERNAL_FILENAME_PREFIX CAPTURE_INTERNAL_FILENAME_INDEX_FORMAT, index);
+   xraudio_capture_file_filter_by_index(&filter);
+
+   errno = 0;
+   int entry_qty = scandir(dir_path, &namelist, xraudio_capture_file_filter_by_index, alphasort);
+   if(entry_qty < 0) {
+      int errsv = errno;
+      XLOGD_ERROR("scandir returned error <%s>", strerror(errsv));
+      return(true);
+   }
+
+   while(entry_qty--) {
+      char filename[PATH_MAX];
+
+      snprintf(filename, sizeof(filename), "%s/%s", dir_path, namelist[entry_qty]->d_name);
+
+      // Check if the file is still in use
+      errno = 0;
+      int fd = open(filename, O_RDONLY);
+      if(fd < 0) {
+         int errsv = errno;
+         XLOGD_WARN("unable to open file <%s> <%s>", filename, strerror(errsv));
+      }
+      errno = 0;
+      int rc = flock(fd, LOCK_EX | LOCK_NB);
+      if(rc < 0) {
+         int errsv = errno;
+         if(errsv == EWOULDBLOCK) {
+            XLOGD_WARN("capture in progress on file <%s>", filename);
+            in_use = true;
+         } else {
+            XLOGD_WARN("unable to flock file <%s> <%s>", filename, strerror(errsv));
+         }
+      }
+      close(fd);
+      free(namelist[entry_qty]);
+   }
+   free(namelist);
+
+   return(in_use);
 }
 
 void xraudio_capture_file_delete(const char *dir_path, uint32_t index) {
@@ -4606,8 +4824,8 @@ void xraudio_process_input_external_data(xraudio_main_thread_params_t *params, x
             }
             instance->stream_until[index] = XRAUDIO_INPUT_RECORD_UNTIL_INVALID;
          }
-         if(instance->fh != NULL) {
-            xraudio_record_container_process_end(instance->fh, session->external_format, instance->audio_buf_index);
+         if(instance->fd >= 0) {
+            xraudio_record_container_process_end(instance->fd, session->external_format, instance->audio_buf_index, false);
          }
          if(instance->synchronous) {
             if(instance->semaphore == NULL) {
@@ -4657,7 +4875,7 @@ void xraudio_process_input_external_data(xraudio_main_thread_params_t *params, x
             }
          }
          // Clear the session so no further incoming data is processed
-         instance->fh                        = NULL;
+         instance->fd                        = -1;
          instance->audio_buf_samples         = NULL;
          instance->audio_buf_sample_qty      = 0;
          instance->audio_buf_index           = 0;
@@ -4861,9 +5079,11 @@ void xraudio_samples_convert_int32_fp32(int32_t *int32buf, float *fp32buf, uint3
 
 int xraudio_in_capture_session_to_file_input(xraudio_session_record_t *session, uint8_t chan, void *data, uint32_t size) {
    // Write requested data into capture file
-   size_t bytes_written = fwrite(data, 1, size, session->capture_session.input[chan].file.fh);
+   errno = 0;
+   ssize_t bytes_written = write(session->capture_session.input[chan].file.fd, data, size);
    if(bytes_written != size) {
-      XLOGD_ERROR("Error (%zd)", bytes_written);
+      int errsv = errno;
+      XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
       return(-1);
    }
    session->capture_session.input[chan].file.audio_data_size += size;
@@ -4900,9 +5120,11 @@ int xraudio_in_capture_session_to_file_int32(xraudio_capture_point_t *capture_po
    }
 
    // Write requested data into capture file
-   size_t bytes_written = fwrite(buffer, 1, data_size, capture_point->file.fh);
+   errno = 0;
+   ssize_t bytes_written = write(capture_point->file.fd, buffer, data_size);
    if(bytes_written != data_size) {
-      XLOGD_ERROR("Error (%zd)", bytes_written);
+      int errsv = errno;
+      XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
       return(-1);
    }
    capture_point->file.audio_data_size += data_size;
@@ -4942,9 +5164,11 @@ int xraudio_in_capture_session_to_file_int16(xraudio_capture_point_t *capture_po
    #endif
 
    // Write requested data into capture file
-   size_t bytes_written = fwrite(buffer, 1, data_size, capture_point->file.fh);
+   errno = 0;
+   ssize_t bytes_written = write(capture_point->file.fd, buffer, data_size);
    if(bytes_written != data_size) {
-      XLOGD_ERROR("Error (%zd)", bytes_written);
+      int errsv = errno;
+      XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
       return(-1);
    }
    capture_point->file.audio_data_size += data_size;
@@ -4992,9 +5216,11 @@ int xraudio_in_capture_session_to_file_float(xraudio_capture_point_t *capture_po
    }
 
    // Write requested data into capture file
-   size_t bytes_written = fwrite(buffer, 1, data_size, capture_point->file.fh);
+   errno = 0;
+   ssize_t bytes_written = write(capture_point->file.fd, buffer, data_size);
    if(bytes_written != data_size) {
-      XLOGD_ERROR("Error (%zd)", bytes_written);
+      int errsv = errno;
+      XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
       return(-1);
    }
    capture_point->file.audio_data_size += data_size;
@@ -5069,6 +5295,20 @@ bool xraudio_in_aop_adjust_apply(int32_t *buffer, uint32_t sample_qty_frame, int
    }
    return(true);
 }
+
+#ifdef CURTAIL_ENABLED
+#define DEFAULT_SECTOR_SIZE (4096)
+void xraudio_capture_file_size_max_verify(uint32_t *file_size_max) {
+   if(*file_size_max % DEFAULT_SECTOR_SIZE) {
+      *file_size_max -= *file_size_max % DEFAULT_SECTOR_SIZE;
+      XLOGD_WARN("file size max should be an integer multiple of the block size (%u bytes) updated to <%u>", DEFAULT_SECTOR_SIZE, *file_size_max);
+   }
+   if(*file_size_max < 2 * DEFAULT_SECTOR_SIZE) {
+      *file_size_max = 2 * DEFAULT_SECTOR_SIZE;
+      XLOGD_WARN("file size max must be greater than 2x block size (%u bytes) updated to <%u>", DEFAULT_SECTOR_SIZE, *file_size_max);
+   }
+}
+#endif
 
 #ifdef XRAUDIO_PPR_ENABLED
 void xraudio_preprocess_mic_data(xraudio_main_thread_params_t *params, xraudio_session_record_t *session, xraudio_ppr_event_t *ppr_event) {

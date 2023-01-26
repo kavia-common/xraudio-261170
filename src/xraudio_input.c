@@ -95,7 +95,7 @@ typedef struct {
 
    // Only one of these can be set at a time
    int                           fifo_audio_data[XRAUDIO_FIFO_QTY_MAX];
-   FILE *                        fh;
+   int                           fd;
    audio_in_data_callback_t      data_callback;
 
 } xraudio_input_session_t;
@@ -190,14 +190,14 @@ xraudio_input_object_t xraudio_input_object_create(xraudio_hal_obj_t hal_obj, ui
    for(uint32_t group = XRAUDIO_INPUT_SESSION_GROUP_DEFAULT; group < XRAUDIO_INPUT_SESSION_GROUP_QTY; group++) {
       xraudio_input_session_t *session = &obj->sessions[group];
 
-      session->state                     = XRAUDIO_INPUT_STATE_CREATED;
-      session->frame_group_qty           = XRAUDIO_INPUT_DEFAULT_FRAME_GROUP_QTY;
-      session->latency_mode              = XRAUDIO_STREAM_LATENCY_NORMAL;
-      session->stream_time_minimum       = 0;
-      session->stream_keyword_begin      = 0;
-      session->stream_keyword_duration   = 0;
-      session->fifo_audio_data[0]        = -1;
-      session->fh                       = NULL;
+      session->state                    = XRAUDIO_INPUT_STATE_CREATED;
+      session->frame_group_qty          = XRAUDIO_INPUT_DEFAULT_FRAME_GROUP_QTY;
+      session->latency_mode             = XRAUDIO_STREAM_LATENCY_NORMAL;
+      session->stream_time_minimum      = 0;
+      session->stream_keyword_begin     = 0;
+      session->stream_keyword_duration  = 0;
+      session->fifo_audio_data[0]       = -1;
+      session->fd                       = -1;
       session->data_callback            = NULL;
       session->audio_buf_samples        = NULL;
       session->audio_buf_sample_qty     = 0;
@@ -523,8 +523,8 @@ xraudio_result_t xraudio_input_record_to_file(xraudio_input_object_t object, xra
    }
 
    errno = 0;
-   session->fh = fopen(audio_file_path, "w");
-   if(NULL == session->fh) {
+   session->fd = open(audio_file_path, XRAUDIO_CAPTURE_FILE_FLAGS, XRAUDIO_CAPTURE_FILE_MODE);
+   if(session->fd < 0) {
       int errsv = errno;
       XLOGD_ERROR("Unable to open file <%s> <%s>", audio_file_path, strerror(errsv));
       XRAUDIO_RECORD_MUTEX_UNLOCK();
@@ -535,9 +535,11 @@ xraudio_result_t xraudio_input_record_to_file(xraudio_input_object_t object, xra
       uint8_t header[WAVE_HEADER_SIZE_MIN];
       memset(header, 0, WAVE_HEADER_SIZE_MIN);
 
-      size_t bytes_written = fwrite(header, 1, sizeof(header), session->fh);
+      errno = 0;
+      ssize_t bytes_written = write(session->fd, header, sizeof(header));
       if(bytes_written != sizeof(header)) {
-         XLOGD_ERROR("Error (%zd)", bytes_written);
+         int errsv = errno;
+         XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
       }
    }
 
@@ -1343,9 +1345,9 @@ xraudio_result_t xraudio_input_stop_locked(xraudio_input_obj_t *obj, xraudio_dev
 
    xraudio_input_dispatch_stop(obj, source, index, NULL, NULL);
 
-   if(session->fh != NULL) {
-      fclose(session->fh);
-      session->fh = NULL;
+   if(session->fd >= 0) {
+      close(session->fd);
+      session->fd = -1;
    }
 
    // default is to close all streams
@@ -1494,7 +1496,7 @@ xraudio_result_t xraudio_input_dispatch_record(xraudio_input_obj_t *obj, xraudio
    msg.param                   = param;
    msg.semaphore               = NULL;
    msg.frame_group_qty         = session->frame_group_qty;
-   msg.fh                      = session->fh;
+   msg.fd                      = session->fd;
    msg.audio_buf_samples       = session->audio_buf_samples;
    msg.audio_buf_sample_qty    = session->audio_buf_sample_qty;
    msg.latency_mode            = session->latency_mode;
