@@ -1308,7 +1308,7 @@ xraudio_result_t xraudio_input_detect_stop(xraudio_input_object_t object, xraudi
    XRAUDIO_RECORD_MUTEX_LOCK();
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
-   if(session->state != XRAUDIO_INPUT_STATE_DETECTING) {
+   if(session->state != XRAUDIO_INPUT_STATE_DETECTING && session->state != XRAUDIO_INPUT_STATE_PENDING) {
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       XLOGD_ERROR("src <%s> invalid state <%s>", xraudio_devices_input_str(source), xraudio_input_state_str(session->state));
       return(XRAUDIO_RESULT_ERROR_STATE);
