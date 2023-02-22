@@ -156,6 +156,13 @@ typedef enum {
    XRAUDIO_STREAM_LATENCY_INVALID     = 2, ///< Invalid stream latency type
 } xraudio_stream_latency_mode_t;
 
+/// @brief Audio stream CPU utilization mode Types
+/// @details The audio stream cpu utilization mode enumeration indicates all the cpu utilization modes supported by xraudio.
+typedef enum {
+   XRAUDIO_STREAM_CPU_UTIL_NORMAL      = 0, ///< Default stream processing with normal cpu utilization
+   XRAUDIO_STREAM_CPU_UTIL_LOW         = 1, ///< Stream processing optimized for low cpu utilization
+   XRAUDIO_STREAM_CPU_UTIL_INVALID     = 2, ///< Invalid cpu utilization type
+} xraudio_stream_cpu_util_mode_t;
 
 /// @brief xraudio interval type
 /// @details The interval type used with xraudio for time synchronization.

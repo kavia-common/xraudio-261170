@@ -78,20 +78,21 @@ typedef struct {
 } xraudio_input_detect_params_t;
 
 typedef struct {
-   xraudio_input_state_t         state;
-   uint8_t                       frame_group_qty;
-   char                          stream_identifer[XRAUDIO_STREAM_ID_SIZE_MAX];
-   uint16_t                      stream_time_minimum;
-   uint32_t                      stream_keyword_begin;
-   uint32_t                      stream_keyword_duration;
-   xraudio_stream_latency_mode_t latency_mode;
-   xraudio_input_record_from_t   from[XRAUDIO_FIFO_QTY_MAX];
-   int32_t                       offset[XRAUDIO_FIFO_QTY_MAX];
-   xraudio_input_record_until_t  until[XRAUDIO_FIFO_QTY_MAX];
-   xraudio_input_format_t        format_out;
-   xraudio_sample_t *            audio_buf_samples;
-   unsigned long                 audio_buf_sample_qty;
-   int                           fifo_sound_intensity;
+   xraudio_input_state_t          state;
+   uint8_t                        frame_group_qty;
+   char                           stream_identifer[XRAUDIO_STREAM_ID_SIZE_MAX];
+   uint16_t                       stream_time_minimum;
+   uint32_t                       stream_keyword_begin;
+   uint32_t                       stream_keyword_duration;
+   xraudio_stream_latency_mode_t  latency_mode;
+   xraudio_stream_cpu_util_mode_t cpu_util_mode;
+   xraudio_input_record_from_t    from[XRAUDIO_FIFO_QTY_MAX];
+   int32_t                        offset[XRAUDIO_FIFO_QTY_MAX];
+   xraudio_input_record_until_t   until[XRAUDIO_FIFO_QTY_MAX];
+   xraudio_input_format_t         format_out;
+   xraudio_sample_t *             audio_buf_samples;
+   unsigned long                  audio_buf_sample_qty;
+   int                            fifo_sound_intensity;
 
    // Only one of these can be set at a time
    int                           fifo_audio_data[XRAUDIO_FIFO_QTY_MAX];
@@ -193,6 +194,7 @@ xraudio_input_object_t xraudio_input_object_create(xraudio_hal_obj_t hal_obj, ui
       session->state                    = XRAUDIO_INPUT_STATE_CREATED;
       session->frame_group_qty          = XRAUDIO_INPUT_DEFAULT_FRAME_GROUP_QTY;
       session->latency_mode             = XRAUDIO_STREAM_LATENCY_NORMAL;
+      session->cpu_util_mode            = XRAUDIO_STREAM_CPU_UTIL_NORMAL;
       session->stream_time_minimum      = 0;
       session->stream_keyword_begin     = 0;
       session->stream_keyword_duration  = 0;
@@ -1017,6 +1019,20 @@ xraudio_result_t xraudio_input_latency_mode_set(xraudio_object_t object, xraudio
    return(XRAUDIO_RESULT_OK);
 }
 
+xraudio_result_t xraudio_input_cpu_util_mode_set(xraudio_object_t object, xraudio_devices_input_t source, xraudio_stream_cpu_util_mode_t cpu_util_mode) {
+   xraudio_input_obj_t *obj = (xraudio_input_obj_t *)object;
+   if(!xraudio_input_object_is_valid(obj)) {
+      XLOGD_ERROR("Invalid object.");
+      return(XRAUDIO_RESULT_ERROR_OBJECT);
+   }
+   XLOGD_INFO("cpu util mode <%s>", xraudio_stream_cpu_util_mode_str(cpu_util_mode));
+
+   xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
+
+   session->cpu_util_mode = cpu_util_mode;
+   return(XRAUDIO_RESULT_OK);
+}
+
 xraudio_result_t xraudio_input_frame_group_quantity_set(xraudio_object_t object, xraudio_devices_input_t source, uint8_t quantity) {
    xraudio_input_obj_t *obj = (xraudio_input_obj_t *)object;
    if(!xraudio_input_object_is_valid(obj)) {
@@ -1503,6 +1519,11 @@ xraudio_result_t xraudio_input_dispatch_record(xraudio_input_obj_t *obj, xraudio
 
    // Reset latency mode flag back to normal. Latency mode will persist until the end of the stream.
    session->latency_mode       = XRAUDIO_STREAM_LATENCY_NORMAL;
+
+   msg.cpu_util_mode           = session->cpu_util_mode;
+
+   // Reset cpu util mode flag back to normal. cpu util mode will persist until the end of the stream.
+   session->cpu_util_mode      = XRAUDIO_STREAM_CPU_UTIL_NORMAL;
 
    for(uint32_t index = 0; index < XRAUDIO_FIFO_QTY_MAX; index++) {
       msg.fifo_audio_data[index] = session->fifo_audio_data[index];

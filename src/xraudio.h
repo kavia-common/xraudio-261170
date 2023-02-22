@@ -263,6 +263,7 @@ typedef struct {
 
 typedef struct {
    bool        enable;
+   bool        use_curtail;
    uint32_t    file_qty_max;
    uint32_t    file_size_max;
    const char *dir_path;
@@ -428,6 +429,9 @@ xraudio_result_t xraudio_stream_sound_intensity_transfer(xraudio_object_t object
 /// @brief Sets the stream latency mode
 /// @details Prior to streaming sets the stream latency mode. Low latency mode allows the client to process the incoming audio with minimal latency. Default is latency mode is normal.
 xraudio_result_t xraudio_stream_latency_mode_set(xraudio_object_t object, xraudio_devices_input_t source, xraudio_stream_latency_mode_t latency_mode);
+/// @brief Sets the stream cpu util mode
+/// @details Prior to streaming sets the stream cpu utilization mode. Low cpu utilization mode allows the client to process the incoming audio with reduced cpu consumption. Default is cpu utilization mode is normal.
+xraudio_result_t xraudio_stream_cpu_util_mode_set(xraudio_object_t object, xraudio_devices_input_t source, xraudio_stream_cpu_util_mode_t cpu_util_mode);
 /// @brief Set the frame group quantity
 /// @details When streaming the audio data will be written in frame sized chunks to the destination.  Setting the frame group quantity increases the size of audio data written to the streaming interface
 /// a multiple of the frame size.  This allows the client to process incoming audio data in larger sized chunks.  The default quantity is XRAUDIO_INPUT_DEFAULT_FRAME_GROUP_QTY.
@@ -564,6 +568,8 @@ const char *     xraudio_ppr_command_str(xraudio_ppr_command_t command);
 const char *     xraudio_keyword_criterion_str(xraudio_kwd_criterion_t criterion);
 /// @brief Convert the xraudio_stream_latency_mode_t type to a string
 const char *     xraudio_stream_latency_mode_str(xraudio_stream_latency_mode_t latency_mode);
+/// @brief Convert the xraudio_stream_latency_mode_t type to a string
+const char *     xraudio_stream_cpu_util_mode_str(xraudio_stream_cpu_util_mode_t cpu_util_mode);
 
 /// @brief Generate a wave file header
 /// @details Generate a wave header at the memory location specified by the header parameter using the specified audio_format, num_channels, sample_rate, bits_per_sample and pcm_data_size parameters.
