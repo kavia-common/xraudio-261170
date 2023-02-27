@@ -1333,7 +1333,10 @@ xraudio_result_t xraudio_input_detect_stop(xraudio_input_object_t object, xraudi
    }
    xraudio_result_t result = xraudio_input_dispatch_detect_stop(obj, source, NULL, NULL);
 
-   session->state = XRAUDIO_INPUT_STATE_IDLING;
+   // idle a pending detect session later when input stopped so semaphone can be unlocked
+   if(session->state != XRAUDIO_INPUT_STATE_PENDING) {
+      session->state = XRAUDIO_INPUT_STATE_IDLING;
+   }
 
    XRAUDIO_RECORD_MUTEX_UNLOCK();
    return(result);
