@@ -787,7 +787,7 @@ xraudio_result_t xraudio_output_volume_gain_apply(xraudio_output_object_t object
    xraudio_result_t result = XRAUDIO_RESULT_OK;
 
    if(obj->volume_mono_cur != obj->volume_right) {
-      xraudio_volume_step_t max_volume, min_volume;
+      xraudio_volume_step_t max_volume = 0, min_volume= 0;
       xraudio_volume_step_size_t vol_step_dB;
 
       xraudio_output_volume_config_get(object, &max_volume, &min_volume, &vol_step_dB, NULL);

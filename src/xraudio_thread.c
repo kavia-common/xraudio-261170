@@ -1626,8 +1626,6 @@ void xraudio_msg_capture_stop(xraudio_thread_state_t *state, void *msg) {
 
    for(uint8_t chan = 0; chan < chan_qty; chan++) {
       xraudio_capture_point_t *input = &state->record.capture_session.input[chan];
-      xraudio_capture_point_t *kwd   = &state->record.capture_session.kwd[chan];
-      xraudio_capture_point_t *eos   = &state->record.capture_session.eos[chan];
 
       if(input->file.fd >= 0) {
          xraudio_record_container_process_end(input->file.fd, input->file.format, input->file.audio_data_size, false);
@@ -1636,6 +1634,8 @@ void xraudio_msg_capture_stop(xraudio_thread_state_t *state, void *msg) {
       }
 
       if(chan < XRAUDIO_INPUT_MAX_CHANNEL_QTY) {
+         xraudio_capture_point_t *kwd   = &state->record.capture_session.kwd[chan];
+         xraudio_capture_point_t *eos   = &state->record.capture_session.eos[chan];
          if(kwd->file.fd >= 0) {
             xraudio_record_container_process_end(kwd->file.fd, kwd->file.format, kwd->file.audio_data_size, false);
             close(kwd->file.fd);
@@ -4363,11 +4363,11 @@ int xraudio_in_capture_internal_to_file(xraudio_session_record_t *session, uint8
    } else if(capture_file->format.sample_size == 4) { // single/multi channel 32-bit PCM
       uint32_t sample_qty  = data_size / (capture_file->format.sample_size * capture_file->format.channel_qty);
       uint8_t  channel_qty = capture_file->format.channel_qty;
-      uint32_t sample_size = (capture_file->format.container = XRAUDIO_CONTAINER_WAV) ? 3: 4; // Must reduce to 24-bit for wave format
+      uint32_t sample_size = (capture_file->format.container == XRAUDIO_CONTAINER_WAV) ? 3: 4; // Must reduce to 24-bit for wave format
 
       for(uint32_t index = 0; index < sample_qty; index++) {
-         uint32_t data_size = channel_qty * sample_size;
-         uint8_t  tmp_buf[data_size];
+         uint32_t tmp_data_size = channel_qty * sample_size;
+         uint8_t  tmp_buf[tmp_data_size];
          uint32_t j = 0;
          for(uint32_t mic = 0; mic < channel_qty; mic++) {
             int32_t (*audio_frames)[sample_qty] = (void *)data_in;
@@ -4395,13 +4395,13 @@ int xraudio_in_capture_internal_to_file(xraudio_session_record_t *session, uint8
          }
 
          errno = 0;
-         ssize_t bytes_written = write(capture_file->fd, &tmp_buf[0], data_size);
+         ssize_t bytes_written = write(capture_file->fd, &tmp_buf[0], tmp_data_size);
 
-         if(bytes_written != data_size) {
+         if(bytes_written != tmp_data_size) {
             int errsv = errno;
             XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
          }
-         capture_file->audio_data_size += data_size;
+         capture_file->audio_data_size += tmp_data_size;
       }
    } else {
       XLOGD_ERROR("unsupported format");
@@ -4507,6 +4507,7 @@ bool xraudio_capture_file_index_in_use(const char *dir_path, uint32_t index) {
       if(fd < 0) {
          int errsv = errno;
          XLOGD_WARN("unable to open file <%s> <%s>", filename, strerror(errsv));
+         continue;
       }
       errno = 0;
       int rc = flock(fd, LOCK_EX | LOCK_NB);
