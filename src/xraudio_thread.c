@@ -1966,6 +1966,7 @@ void xraudio_msg_async_session_begin(xraudio_thread_state_t *state, void *msg) {
             detector_result.detector_name       = begin->stream_params.keyword_detector;
             detector_result.dsp_name            = begin->stream_params.dsp_name;
             detector_result.endpoints.kwd_gain  = begin->stream_params.dsp_kwd_gain;
+            detector_result.sensitivity         = begin->stream_params.sensitivity;
          }
 
          #ifdef XRAUDIO_KWD_ENABLED
@@ -2923,6 +2924,8 @@ int xraudio_in_write_to_keyword_detector(xraudio_devices_input_t source, xraudio
 
    // include AOP adjustment in the reported keyword detector gain
    detector->result.endpoints.kwd_gain -= session->input_aop_adjust_dB;
+
+   detector->result.sensitivity = detector->sensitivity;
 
    xraudio_keyword_detector_session_event(detector, source, KEYWORD_CALLBACK_EVENT_DETECTED, &detector->result, session->format_in);
 
