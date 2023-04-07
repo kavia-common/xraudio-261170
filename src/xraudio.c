@@ -1784,7 +1784,7 @@ xraudio_result_t xraudio_stream_to_fifo(xraudio_object_t object, xraudio_devices
    return(result);
 }
 
-xraudio_result_t xraudio_stream_to_pipe(xraudio_object_t object, xraudio_devices_input_t source, xraudio_dst_pipe_t dsts[], xraudio_input_format_t *format_decoded, audio_in_callback_t callback, void *param) {
+xraudio_result_t xraudio_stream_to_pipe(xraudio_object_t object, xraudio_devices_input_t source, xraudio_dst_pipe_t dsts[], xraudio_input_format_t *format_decoded, bool subsequent, audio_in_callback_t callback, void *param) {
    xraudio_obj_t *  obj    = (xraudio_obj_t *)object;
    xraudio_result_t result = XRAUDIO_RESULT_ERROR_INVALID;
    if(!xraudio_object_is_valid(obj)) {
@@ -1808,7 +1808,7 @@ xraudio_result_t xraudio_stream_to_pipe(xraudio_object_t object, xraudio_devices
          XRAUDIO_API_MUTEX_UNLOCK();
          has_mutex = false;
       }
-      result = xraudio_input_stream_to_pipe(obj->obj_input, source, dsts, format_decoded, callback, param);
+      result = xraudio_input_stream_to_pipe(obj->obj_input, source, dsts, format_decoded, subsequent, callback, param);
    }
    if(has_mutex) {
       XRAUDIO_API_MUTEX_UNLOCK();

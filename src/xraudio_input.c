@@ -145,7 +145,7 @@ static bool             xraudio_input_object_is_valid(xraudio_input_obj_t *obj);
 static void             xraudio_input_queue_msg_push(xraudio_input_obj_t *obj, const char *msg, size_t msg_len);
 static void             xraudio_input_dispatch_idle_start(xraudio_input_obj_t *obj);
 static void             xraudio_input_dispatch_idle_stop(xraudio_input_obj_t *obj);
-static xraudio_result_t xraudio_input_dispatch_record(xraudio_input_obj_t *obj, xraudio_devices_input_t source, xraudio_input_format_t *format_decoded, audio_in_callback_t callback, void *param);
+static xraudio_result_t xraudio_input_dispatch_record(xraudio_input_obj_t *obj, xraudio_devices_input_t source, xraudio_input_format_t *format_decoded, bool subsequent, audio_in_callback_t callback, void *param);
 static xraudio_result_t xraudio_input_dispatch_detect(xraudio_input_obj_t *obj, keyword_callback_t callback, void *param, bool synchronous);
 static xraudio_result_t xraudio_input_dispatch_detect_params(xraudio_input_obj_t *obj);
 static xraudio_result_t xraudio_input_dispatch_detect_stop(xraudio_input_obj_t *obj, xraudio_devices_input_t source, audio_in_callback_t callback, void *param);
@@ -497,7 +497,7 @@ xraudio_result_t xraudio_input_record_to_file(xraudio_input_object_t object, xra
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
    // Close previous session if present
-   if(session->state != XRAUDIO_INPUT_STATE_IDLING) {
+   if(session->state != XRAUDIO_INPUT_STATE_IDLING && session->state != XRAUDIO_INPUT_STATE_DETECTING) {
       XLOGD_ERROR("session in progress <%s>", xraudio_input_state_str(session->state));
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       return(XRAUDIO_RESULT_ERROR_STATE);
@@ -562,7 +562,7 @@ xraudio_result_t xraudio_input_record_to_file(xraudio_input_object_t object, xra
 
    session->state = XRAUDIO_INPUT_STATE_RECORDING;
 
-   xraudio_result_t result = xraudio_input_dispatch_record(obj, source, NULL, callback, param);
+   xraudio_result_t result = xraudio_input_dispatch_record(obj, source, NULL, false, callback, param);
    XRAUDIO_RECORD_MUTEX_UNLOCK();
    return(result);
 }
@@ -585,7 +585,7 @@ xraudio_result_t xraudio_input_record_to_memory(xraudio_input_object_t object, x
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
    // Close previous session if present
-   if(session->state != XRAUDIO_INPUT_STATE_IDLING) {
+   if(session->state != XRAUDIO_INPUT_STATE_IDLING && session->state != XRAUDIO_INPUT_STATE_DETECTING) {
       XLOGD_ERROR("session in progress <%s>", xraudio_input_state_str(session->state));
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       return(XRAUDIO_RESULT_ERROR_STATE);
@@ -628,7 +628,7 @@ xraudio_result_t xraudio_input_record_to_memory(xraudio_input_object_t object, x
 
    session->state = XRAUDIO_INPUT_STATE_RECORDING;
 
-   xraudio_result_t result = xraudio_input_dispatch_record(obj, source, NULL, callback, param);
+   xraudio_result_t result = xraudio_input_dispatch_record(obj, source, NULL, false, callback, param);
    XRAUDIO_RECORD_MUTEX_UNLOCK();
    return(result);
 }
@@ -686,7 +686,7 @@ xraudio_result_t xraudio_input_stream_to_fifo(xraudio_input_object_t object, xra
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
    // Close previous session if present
-   if(session->state != XRAUDIO_INPUT_STATE_IDLING) {
+   if(session->state != XRAUDIO_INPUT_STATE_IDLING && session->state != XRAUDIO_INPUT_STATE_DETECTING) {
       XLOGD_ERROR("session in progress <%s>", xraudio_input_state_str(session->state));
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       return(XRAUDIO_RESULT_ERROR_STATE);
@@ -738,12 +738,12 @@ xraudio_result_t xraudio_input_stream_to_fifo(xraudio_input_object_t object, xra
 
    session->state = XRAUDIO_INPUT_STATE_STREAMING;
 
-   xraudio_result_t result = xraudio_input_dispatch_record(obj, source, format_decoded, callback, param);
+   xraudio_result_t result = xraudio_input_dispatch_record(obj, source, format_decoded, false, callback, param);
    XRAUDIO_RECORD_MUTEX_UNLOCK();
    return(result);
 }
 
-xraudio_result_t xraudio_input_stream_to_pipe(xraudio_input_object_t object, xraudio_devices_input_t source, xraudio_dst_pipe_t dsts[], xraudio_input_format_t *format_decoded, audio_in_callback_t callback, void *param) {
+xraudio_result_t xraudio_input_stream_to_pipe(xraudio_input_object_t object, xraudio_devices_input_t source, xraudio_dst_pipe_t dsts[], xraudio_input_format_t *format_decoded, bool subsequent, audio_in_callback_t callback, void *param) {
    xraudio_input_obj_t *obj = (xraudio_input_obj_t *)object;
    if(!xraudio_input_object_is_valid(obj)) {
       XLOGD_ERROR("Invalid object.");
@@ -762,7 +762,7 @@ xraudio_result_t xraudio_input_stream_to_pipe(xraudio_input_object_t object, xra
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
    // Close previous session if present
-   if(session->state != XRAUDIO_INPUT_STATE_IDLING) {
+   if(session->state != XRAUDIO_INPUT_STATE_IDLING && session->state != XRAUDIO_INPUT_STATE_DETECTING) {
       XLOGD_ERROR("src <%s> session in progress <%s>", xraudio_devices_input_str(source), xraudio_input_state_str(session->state));
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       return(XRAUDIO_RESULT_ERROR_STATE);
@@ -869,7 +869,15 @@ xraudio_result_t xraudio_input_stream_to_pipe(xraudio_input_object_t object, xra
 
    session->state = XRAUDIO_INPUT_STATE_STREAMING;
 
-   xraudio_result_t result = xraudio_input_dispatch_record(obj, source, format_decoded, callback, param);
+   #ifdef XRAUDIO_EOS_ENABLED
+   if(subsequent && obj->dsp_config.eos_enabled) {
+      for (int i = 0; i < XRAUDIO_INPUT_MAX_CHANNEL_QTY; ++i) {
+         xraudio_eos_state_set_speech_begin(obj->obj_eos[i]);
+      }
+   }
+   #endif
+
+   xraudio_result_t result = xraudio_input_dispatch_record(obj, source, format_decoded, subsequent, callback, param);
    XRAUDIO_RECORD_MUTEX_UNLOCK();
    return(result);
 }
@@ -892,7 +900,7 @@ xraudio_result_t xraudio_input_stream_to_user(xraudio_input_object_t object, xra
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
    // Close previous session if present
-   if(session->state != XRAUDIO_INPUT_STATE_IDLING) {
+   if(session->state != XRAUDIO_INPUT_STATE_IDLING && session->state != XRAUDIO_INPUT_STATE_DETECTING) {
       XLOGD_ERROR("session in progress <%s>", xraudio_input_state_str(session->state));
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       return(XRAUDIO_RESULT_ERROR_STATE);
@@ -934,7 +942,7 @@ xraudio_result_t xraudio_input_stream_to_user(xraudio_input_object_t object, xra
 
    session->state = XRAUDIO_INPUT_STATE_STREAMING;
 
-   xraudio_result_t result = xraudio_input_dispatch_record(obj, source, format_decoded, callback, param);
+   xraudio_result_t result = xraudio_input_dispatch_record(obj, source, format_decoded, false, callback, param);
    XRAUDIO_RECORD_MUTEX_UNLOCK();
    return(result);
 }
@@ -1500,7 +1508,7 @@ void xraudio_input_dispatch_idle_stop(xraudio_input_obj_t *obj) {
    sem_wait(&semaphore);
 }
 
-xraudio_result_t xraudio_input_dispatch_record(xraudio_input_obj_t *obj, xraudio_devices_input_t source, xraudio_input_format_t *format_decoded, audio_in_callback_t callback, void *param) {
+xraudio_result_t xraudio_input_dispatch_record(xraudio_input_obj_t *obj, xraudio_devices_input_t source, xraudio_input_format_t *format_decoded, bool subsequent, audio_in_callback_t callback, void *param) {
    bool synchronous = (callback == NULL) ? true : false;
 
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
@@ -1540,6 +1548,7 @@ xraudio_result_t xraudio_input_dispatch_record(xraudio_input_obj_t *obj, xraudio
    msg.stream_keyword_duration = session->stream_keyword_duration;
    msg.format_decoded          = (format_decoded != NULL) ? *format_decoded : (xraudio_input_format_t){ .container = XRAUDIO_CONTAINER_INVALID, .encoding = XRAUDIO_ENCODING_INVALID, .sample_rate = 0, .sample_size = 0, .channel_qty = 0 };
    snprintf(msg.identifier, sizeof(msg.identifier), "%s", session->stream_identifer);
+   msg.subsequent              = subsequent;
 
    if(synchronous) { // synchronous
       sem_t semaphore;

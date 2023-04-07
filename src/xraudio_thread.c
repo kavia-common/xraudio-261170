@@ -1098,6 +1098,11 @@ void xraudio_msg_record_start(xraudio_thread_state_t *state, void *msg) {
    xraudio_input_record_from_t stream_from = record->stream_from[0];
    XLOGD_DEBUG("<%s> active chan <%u> samples avail <%u> kwd begin <%d> end <%d> offset <%d>\n", xraudio_input_record_from_str(stream_from), active_chan, pre_detection_samples_avail, kwd_begin, kwd_end, offset);
 
+   if(record->subsequent && XRAUDIO_DEVICE_INPUT_LOCAL_GET(instance->source) != XRAUDIO_DEVICE_INPUT_NONE) { // Use same input beam and dynamic gain from last stream
+      instance->dynamic_gain_set = true;
+      XLOGD_DEBUG("dynamic gain bit qty <%u> chan <%u>", instance->dynamic_gain_pcm_bit_qty, active_chan);
+   }
+
    switch(stream_from) {
       case XRAUDIO_INPUT_RECORD_FROM_BEGINNING: {
          if(external_src) {
@@ -3531,7 +3536,9 @@ void xraudio_keyword_detector_session_arm(xraudio_keyword_detector_t *detector, 
    detector->triggered                 = false;
    detector->post_frame_count_trigger  = 0;
    detector->post_frame_count_callback = 0;
-   detector->active_chan               = 0;
+
+   // Do NOT reset active channel since it may be used by subsequent audio streams in the same session
+   // detector->active_chan               = 0;
 
    for(uint8_t chan = 0; chan < XRAUDIO_INPUT_MAX_CHANNEL_QTY; chan++) {
       detector->result.channels[chan].score        = -1.0;

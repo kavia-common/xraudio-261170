@@ -447,7 +447,7 @@ xraudio_result_t xraudio_stream_to_fifo(xraudio_object_t object, xraudio_devices
 /// @brief Stream incoming audio data to a pipe
 /// @details Stream the incoming audio stream to the specified array of pipes.  The recording will continue until the condition in the until parameter is reached or an error occurs.
 /// The operation is performed synchronously if the callback parameter is NULL.  Otherwise the operation is performed asynchronously with recording events delivered via the callback.
-xraudio_result_t xraudio_stream_to_pipe(xraudio_object_t object, xraudio_devices_input_t source, xraudio_dst_pipe_t dsts[], xraudio_input_format_t *format_decoded, audio_in_callback_t callback, void *param);
+xraudio_result_t xraudio_stream_to_pipe(xraudio_object_t object, xraudio_devices_input_t source, xraudio_dst_pipe_t dsts[], xraudio_input_format_t *format_decoded, bool subsequent, audio_in_callback_t callback, void *param);
 /// @brief Stream incoming audio data to a user-defined handler
 /// @details Stream the incoming audio stream to the user-defined handler in the data parameter.  The streaming will continue until the condition in the until parameter is reached or an error occurs.
 /// The operation is performed synchronously if the callback parameter is NULL.  Otherwise the operation is performed asynchronously with recording events delivered via the callback.

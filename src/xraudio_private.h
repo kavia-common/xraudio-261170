@@ -250,6 +250,7 @@ typedef struct {
    char                            identifier[XRAUDIO_STREAM_ID_SIZE_MAX];
    xraudio_stream_latency_mode_t   latency_mode;
    xraudio_stream_cpu_util_mode_t  cpu_util_mode;
+   bool                            subsequent;
 } xraudio_queue_msg_record_start_t;
 
 typedef struct {
