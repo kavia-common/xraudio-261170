@@ -497,7 +497,7 @@ xraudio_result_t xraudio_input_record_to_file(xraudio_input_object_t object, xra
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
    // Close previous session if present
-   if(session->state != XRAUDIO_INPUT_STATE_IDLING && session->state != XRAUDIO_INPUT_STATE_PENDING) {
+   if(session->state != XRAUDIO_INPUT_STATE_IDLING) {
       XLOGD_ERROR("session in progress <%s>", xraudio_input_state_str(session->state));
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       return(XRAUDIO_RESULT_ERROR_STATE);
@@ -585,7 +585,7 @@ xraudio_result_t xraudio_input_record_to_memory(xraudio_input_object_t object, x
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
    // Close previous session if present
-   if(session->state != XRAUDIO_INPUT_STATE_IDLING && session->state != XRAUDIO_INPUT_STATE_PENDING) {
+   if(session->state != XRAUDIO_INPUT_STATE_IDLING) {
       XLOGD_ERROR("session in progress <%s>", xraudio_input_state_str(session->state));
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       return(XRAUDIO_RESULT_ERROR_STATE);
@@ -686,7 +686,7 @@ xraudio_result_t xraudio_input_stream_to_fifo(xraudio_input_object_t object, xra
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
    // Close previous session if present
-   if(session->state != XRAUDIO_INPUT_STATE_IDLING && session->state != XRAUDIO_INPUT_STATE_PENDING) {
+   if(session->state != XRAUDIO_INPUT_STATE_IDLING) {
       XLOGD_ERROR("session in progress <%s>", xraudio_input_state_str(session->state));
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       return(XRAUDIO_RESULT_ERROR_STATE);
@@ -762,7 +762,7 @@ xraudio_result_t xraudio_input_stream_to_pipe(xraudio_input_object_t object, xra
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
    // Close previous session if present
-   if(session->state != XRAUDIO_INPUT_STATE_IDLING && session->state != XRAUDIO_INPUT_STATE_PENDING) {
+   if(session->state != XRAUDIO_INPUT_STATE_IDLING) {
       XLOGD_ERROR("src <%s> session in progress <%s>", xraudio_devices_input_str(source), xraudio_input_state_str(session->state));
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       return(XRAUDIO_RESULT_ERROR_STATE);
@@ -892,7 +892,7 @@ xraudio_result_t xraudio_input_stream_to_user(xraudio_input_object_t object, xra
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
    // Close previous session if present
-   if(session->state != XRAUDIO_INPUT_STATE_IDLING && session->state != XRAUDIO_INPUT_STATE_PENDING) {
+   if(session->state != XRAUDIO_INPUT_STATE_IDLING) {
       XLOGD_ERROR("session in progress <%s>", xraudio_input_state_str(session->state));
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       return(XRAUDIO_RESULT_ERROR_STATE);
@@ -1326,18 +1326,15 @@ xraudio_result_t xraudio_input_detect_stop(xraudio_input_object_t object, xraudi
    XRAUDIO_RECORD_MUTEX_LOCK();
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
-   if(session->state != XRAUDIO_INPUT_STATE_DETECTING && session->state != XRAUDIO_INPUT_STATE_PENDING) {
+   if(session->state != XRAUDIO_INPUT_STATE_DETECTING) {
       XRAUDIO_RECORD_MUTEX_UNLOCK();
       XLOGD_ERROR("src <%s> invalid state <%s>", xraudio_devices_input_str(source), xraudio_input_state_str(session->state));
       return(XRAUDIO_RESULT_ERROR_STATE);
    }
    xraudio_result_t result = xraudio_input_dispatch_detect_stop(obj, source, NULL, NULL);
 
-   // idle a pending detect session later when input stopped so semaphone can be unlocked
-   if(session->state != XRAUDIO_INPUT_STATE_PENDING) {
-      session->state = XRAUDIO_INPUT_STATE_IDLING;
-   }
-
+   session->state = XRAUDIO_INPUT_STATE_IDLING;
+   
    XRAUDIO_RECORD_MUTEX_UNLOCK();
    return(result);
 }
@@ -1357,7 +1354,8 @@ xraudio_result_t xraudio_input_stop(xraudio_input_object_t object, xraudio_devic
 xraudio_result_t xraudio_input_stop_locked(xraudio_input_obj_t *obj, xraudio_devices_input_t source, int32_t index) {
    xraudio_input_session_t *session = xraudio_input_source_to_session(obj, source);
 
-   if(session->state != XRAUDIO_INPUT_STATE_RECORDING && session->state != XRAUDIO_INPUT_STATE_STREAMING && session->state != XRAUDIO_INPUT_STATE_PENDING) {
+   //If the state is idling then a session was rejected so we're not streaming or recording but still need to restart keyword detection
+   if(session->state != XRAUDIO_INPUT_STATE_RECORDING && session->state != XRAUDIO_INPUT_STATE_STREAMING && session->state != XRAUDIO_INPUT_STATE_IDLING) {
       XLOGD_ERROR("src <%s> invalid state <%s>", xraudio_devices_input_str(source), xraudio_input_state_str(session->state));
       return(XRAUDIO_RESULT_ERROR_STATE);
    }
@@ -1562,7 +1560,6 @@ xraudio_result_t xraudio_input_dispatch_record(xraudio_input_obj_t *obj, xraudio
 
 xraudio_result_t xraudio_input_dispatch_detect(xraudio_input_obj_t *obj, keyword_callback_t callback, void *param, bool synchronous) {
    xraudio_queue_msg_detect_t msg;
-   xraudio_input_session_t *session = &obj->sessions[XRAUDIO_INPUT_SESSION_GROUP_DEFAULT];
 
    msg.header.type            = XRAUDIO_MAIN_QUEUE_MSG_TYPE_DETECT;
    msg.callback               = callback;
@@ -1570,8 +1567,6 @@ xraudio_result_t xraudio_input_dispatch_detect(xraudio_input_obj_t *obj, keyword
    msg.chan_qty               = obj->format_in.channel_qty;
    msg.sensitivity            = obj->detect_params.sensitivity;
    msg.semaphore              = NULL;
-
-   session->state = XRAUDIO_INPUT_STATE_PENDING;
 
    if(synchronous) { // synchronous
       sem_t semaphore;

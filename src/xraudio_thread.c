@@ -2016,11 +2016,7 @@ void xraudio_msg_async_input_error(xraudio_thread_state_t *state, void *msg) {
    xraudio_queue_msg_async_input_error_t *error = (xraudio_queue_msg_async_input_error_t *)msg;
    XLOGD_DEBUG("");
    if(XRAUDIO_DEVICE_INPUT_LOCAL_GET(error->source) != XRAUDIO_DEVICE_INPUT_NONE) {
-      if(!state->record.recording) {
-         XLOGD_WARN("not recording");
-      } else {
-         xraudio_process_mic_error(&state->record);
-      }
+      xraudio_process_mic_error(&state->record);
    } else if(XRAUDIO_DEVICE_INPUT_EXTERNAL_GET(error->source) != XRAUDIO_DEVICE_INPUT_NONE && XRAUDIO_DEVICE_INPUT_EXTERNAL_GET(error->source) == xraudio_in_session_group_source_get(XRAUDIO_INPUT_SESSION_GROUP_DEFAULT)) {
       XLOGD_INFO("resetting xraudio session state due to input error");
       xraudio_atomic_int_set(&g_voice_session.source[XRAUDIO_INPUT_SESSION_GROUP_DEFAULT], XRAUDIO_DEVICE_INPUT_NONE);
