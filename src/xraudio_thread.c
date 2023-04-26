@@ -1942,7 +1942,9 @@ void xraudio_msg_async_session_begin(xraudio_thread_state_t *state, void *msg) {
 
    memset(&configuration, 0, sizeof(configuration));
 
-   if(xraudio_keyword_detector_session_is_armed(&state->record.keyword_detector)) {
+   if(!xraudio_keyword_detector_session_is_armed(&state->record.keyword_detector)) {
+      XLOGD_ERROR("detector is not armed");
+   } else {
       configuration.fd = -1;
 
       if(XRAUDIO_DEVICE_INPUT_LOCAL_GET(begin->source) != XRAUDIO_DEVICE_INPUT_NONE) { //Session initiated by HAL

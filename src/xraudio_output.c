@@ -309,7 +309,7 @@ xraudio_result_t xraudio_output_play_from_file(xraudio_output_object_t object, c
       return(XRAUDIO_RESULT_ERROR_WAVE_HEADER);
    }
    errno = 0;
-   if(lseek(obj->fd, data_offset, SEEK_SET) != 0) {
+   if(lseek(obj->fd, data_offset, SEEK_SET) < 0) {
       int errsv = errno;
       XLOGD_ERROR("Unable to set file pointer to offset %ld <%s>", data_offset, strerror(errsv));
       close(obj->fd);
@@ -1023,7 +1023,7 @@ int32_t xraudio_container_header_parse_wave(int fd, const uint8_t *header, uint3
 
    if(fd >= 0) {
       header = file_data;
-      if(lseek(fd, 0, SEEK_CUR) != 0) {
+      if(lseek(fd, 0, SEEK_CUR) < 0) {
          int errsv = errno;
          XLOGD_ERROR("Unable to seek <%s>", strerror(errsv));
          return(-1);
@@ -1100,7 +1100,7 @@ int32_t xraudio_container_header_parse_wave(int fd, const uint8_t *header, uint3
 
       } else if((strncmp((const char *)subchunk_start, "INFO", 4) == 0)) { // Handle optional INFO chunk
          XLOGD_DEBUG("INFO Chunk length %u", subchunk_length);
-         if(fd >= 0 && lseek(fd, subchunk_length, SEEK_CUR) != 0) {
+         if(fd >= 0 && lseek(fd, subchunk_length, SEEK_CUR) < 0) {
             int errsv = errno;
             XLOGD_ERROR("Unable to seek <%s>", strerror(errsv));
             return(-1);
@@ -1110,14 +1110,14 @@ int32_t xraudio_container_header_parse_wave(int fd, const uint8_t *header, uint3
          data_offset  = subchunks_length + 20;
          *data_length = subchunk_length;
          XLOGD_DEBUG("data Chunk length %lu offset %ld", subchunk_length, data_offset);
-         if(fd >= 0 && lseek(fd, subchunk_length, SEEK_CUR) != 0) {
+         if(fd >= 0 && lseek(fd, subchunk_length, SEEK_CUR) < 0) {
             int errsv = errno;
             XLOGD_ERROR("Unable to seek <%s>", strerror(errsv));
             return(-1);
          }
       } else { // Unhandled chunk
          XLOGD_DEBUG("%c%c%c%c Chunk length %u", subchunk_start[0], subchunk_start[1], subchunk_start[2], subchunk_start[3], subchunk_length);
-         if(fd >= 0 && lseek(fd, subchunk_length, SEEK_CUR) != 0) {
+         if(fd >= 0 && lseek(fd, subchunk_length, SEEK_CUR) < 0) {
             int errsv = errno;
             XLOGD_ERROR("Unable to seek <%s>", strerror(errsv));
             return(-1);
