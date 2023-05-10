@@ -249,6 +249,7 @@ struct xraudio_session_record_inst_t {
    void *                         param;
    int                            fifo_sound_intensity;
 
+   bool                           keyword_triggered;
    uint32_t                       keyword_end_samples;
    bool                           keyword_flush;
 
@@ -647,6 +648,7 @@ void *xraudio_main_thread(void *param) {
       instance->eos_hal_cmd_pending          = false;
       instance->raw_mic_enable               = false;
       instance->raw_mic_frame_skip           = 0;
+      instance->keyword_triggered            = false;
 
       instance->capture_internal.active                  = false;
       instance->capture_internal.native.fd               = -1;
@@ -1003,7 +1005,8 @@ void xraudio_msg_record_idle_start(xraudio_thread_state_t *state, void *msg) {
       return;
    }
 
-   instance->audio_buf_index = 0;
+   instance->audio_buf_index   = 0;
+   instance->keyword_triggered = false;
 
    // TODO may need to add these back
    //xraudio_input_timing_data_clear(state->params.obj_input);
@@ -1229,6 +1232,8 @@ void xraudio_msg_record_start(xraudio_thread_state_t *state, void *msg) {
       }
 
       if(record->stream_keyword_duration != 0) { // Keyword is present in the stream
+         instance->keyword_triggered  = true;
+
          if(encoding_out != XRAUDIO_ENCODING_PCM) {
             XLOGD_ERROR("xraudio doesn't handle keyword endpoint for encoded output formats.");
             instance->keyword_end_samples = 0;
@@ -1236,6 +1241,7 @@ void xraudio_msg_record_start(xraudio_thread_state_t *state, void *msg) {
             instance->keyword_end_samples = record->stream_keyword_begin + record->stream_keyword_duration;
          }
       } else {
+         instance->keyword_triggered   = false;
          instance->keyword_end_samples = 0;
       }
    } else {
@@ -1249,6 +1255,7 @@ void xraudio_msg_record_start(xraudio_thread_state_t *state, void *msg) {
 
       instance->stream_time_min_value = record->stream_time_minimum * state->record.format_in.sample_rate / 1000;
       instance->keyword_end_samples   = (record->stream_keyword_duration != 0) ? record->stream_keyword_begin + record->stream_keyword_duration : 0;
+      instance->keyword_triggered     = (record->stream_keyword_duration != 0) ? true : false;
 
       #ifdef XRAUDIO_KWD_ENABLED
       if(record->stream_until[0] == XRAUDIO_INPUT_RECORD_UNTIL_END_OF_SPEECH && instance->use_hal_eos) {
@@ -3025,7 +3032,7 @@ int xraudio_in_write_to_memory(xraudio_devices_input_t source, xraudio_main_thre
 
 int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread_params_t *params, xraudio_session_record_t *session, xraudio_session_record_inst_t *instance) {
    ssize_t rc   = 0;
-   uint8_t chan = (source == XRAUDIO_DEVICE_INPUT_TRI) ? 1 : 0; // default to center channel for TRI beam, otherwise use first channel
+   uint8_t chan = 0; // default to use first channel
    int16_t *frame_buffer_int16 = NULL;
    #ifdef XRAUDIO_DGA_ENABLED
    float *  frame_buffer_fp32  = NULL;
@@ -3055,9 +3062,14 @@ int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread
       }
    } else {
       #if defined(XRAUDIO_KWD_ENABLED)
-      if(params->dsp_config.input_asr_max_channel_qty == 0) {
-         // If no ASR channel is specified, then any channel can be active channel to stream best "beam" output else channel 0 reserved for ASR.
-         chan = session->keyword_detector.active_chan;
+      if(params->dsp_config.input_asr_max_channel_qty == 0) { // No ASR channel specified
+         if(instance->keyword_triggered) { // instance was triggered by keyword detection
+            // use the best "beam" output
+            chan = session->keyword_detector.active_chan;
+         } else if(session->devices_input & XRAUDIO_DEVICE_INPUT_TRI) { // input device is three microphone beams
+            // use the center "beam" output
+            chan = 1;
+         }
       }
       #endif
 
