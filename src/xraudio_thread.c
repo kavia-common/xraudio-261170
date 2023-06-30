@@ -145,10 +145,12 @@ typedef struct {
    uint8_t                           input_kwd_max_channel_qty;
    uint8_t                           input_asr_kwd_channel_qty;
    uint8_t                           single_channel;            // operates with only this channel when specified
+   xraudio_single_chan_mode_t        single_channel_mode;       // single channel processing modifier
 } xraudio_keyword_detector_t;
 
 typedef struct {
    uint8_t                           single_channel;            // operates with only this channel when specified
+   xraudio_single_chan_mode_t        single_channel_mode;       // single channel processing modifier
 } xraudio_eos_detector_t;
 
 typedef struct {
@@ -686,10 +688,14 @@ void *xraudio_main_thread(void *param) {
    }
    state.record.keyword_detector.input_kwd_max_channel_qty = state.params.dsp_config.input_kwd_max_channel_qty;
    state.record.keyword_detector.input_asr_kwd_channel_qty = state.params.dsp_config.input_asr_max_channel_qty + state.params.dsp_config.input_kwd_max_channel_qty;
+   state.record.keyword_detector.single_channel_mode       = state.params.dsp_config.dsp_output_override_enable ? XRAUDIO_SINGLE_CHANNEL_SKIP : XRAUDIO_SINGLE_CHANNEL_ONLY;
    xraudio_keyword_detector_init(&state.record.keyword_detector, jkwd_config);
+   XLOGD_DEBUG("keyword_detector.single_channel_mode <%s>", (state.record.keyword_detector.single_channel_mode == XRAUDIO_SINGLE_CHANNEL_SKIP) ? "SKIP" : "ONLY");
    #endif
 
+   state.record.eos_detector.single_channel_mode = state.params.dsp_config.dsp_output_override_enable ? XRAUDIO_SINGLE_CHANNEL_SKIP : XRAUDIO_SINGLE_CHANNEL_ONLY;
    xraudio_eos_detector_init(&state.record.eos_detector);
+   XLOGD_DEBUG("eos_detector.single_channel_mode <%s>", (state.record.eos_detector.single_channel_mode == XRAUDIO_SINGLE_CHANNEL_SKIP) ? "SKIP" : "ONLY");
 
    #ifdef XRAUDIO_DGA_ENABLED
    if(NULL == state.params.json_obj_input) {
@@ -2317,9 +2323,15 @@ void xraudio_process_mic_data(xraudio_main_thread_params_t *params, xraudio_sess
    #endif
 
    for(uint8_t chan = 0; chan < chan_qty_mic; ++chan) {
-      if(session->eos_detector.single_channel < chan_qty_mic) { // Only processing a single channel
-         if(chan != session->eos_detector.single_channel) { // skip all channels except the one specified
-            continue;
+      if(session->eos_detector.single_channel < chan_qty_mic) { // If single channel is specified, handle it accordingly
+         if(session->eos_detector.single_channel_mode == XRAUDIO_SINGLE_CHANNEL_SKIP) {
+            if(chan == session->eos_detector.single_channel) { // skip only specified single channel
+               continue;
+            }
+         } else {
+            if(chan != session->eos_detector.single_channel) { // skip all channels except the one specified
+               continue;
+            }
          }
       }
       uint32_t sample_qty_chan = session->frame_sample_qty / session->format_in.channel_qty;
@@ -2677,9 +2689,15 @@ int xraudio_in_write_to_keyword_detector(xraudio_devices_input_t source, xraudio
    uint8_t last_chan_kwd = params->dsp_config.input_asr_max_channel_qty + params->dsp_config.input_kwd_max_channel_qty - 1;
 
    for(uint8_t chan = 0; chan < chan_qty_mic; chan++) {
-      if(detector->single_channel <= last_chan_kwd) { // Only process a single channel
-         if(chan != detector->single_channel) { // skip all channels except the one specified
-            continue;
+      if(detector->single_channel <= last_chan_kwd) { // If single channel is specified, handle it accordingly
+         if(detector->single_channel_mode == XRAUDIO_SINGLE_CHANNEL_SKIP) {
+            if(chan == detector->single_channel) { // skip only specified single channel
+               continue;
+            }
+         } else {
+            if(chan != detector->single_channel) { // skip all channels except the one specified
+               continue;
+            }
          }
       }
       if(chan > last_chan_kwd) {

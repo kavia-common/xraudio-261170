@@ -212,6 +212,14 @@ typedef enum {
    XRAUDIO_POWER_MODE_INVALID = 3, ///< Invalid power mode type
 } xraudio_power_mode_t;
 
+/// @brief Single Channel Mode Types
+/// @details Modifier used to specify single channel processing mode requested
+typedef enum {
+   XRAUDIO_SINGLE_CHANNEL_ONLY      = 0,  ///< Process only specified channel
+   XRAUDIO_SINGLE_CHANNEL_SKIP      = 1,  ///< Process all channels except specified channel
+   XRAUDIO_SINGLE_CHANNEL_INVALID   = 2,  ///< Invalid single channel processing modifier
+} xraudio_single_chan_mode_t;
+
 /// @}
 
 /// @addtogroup XRAUDIO_FUNCTIONS
