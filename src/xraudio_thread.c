@@ -180,7 +180,7 @@ typedef struct {
    xraudio_capture_point_t input[XRAUDIO_INPUT_SUPERFRAME_MAX_CHANNEL_QTY];
    xraudio_capture_point_t kwd[XRAUDIO_INPUT_MAX_CHANNEL_QTY];
    xraudio_capture_point_t eos[XRAUDIO_INPUT_MAX_CHANNEL_QTY];
-   xraudio_capture_point_t output;
+   xraudio_capture_point_t output[XRAUDIO_INPUT_SESSION_GROUP_QTY];
    char                    audio_file_path[128];
    xraudio_container_t     container;
    bool                    raw_mic_enable;
@@ -454,9 +454,11 @@ static void xraudio_samples_convert_fp32_int16(int16_t *samples_int16, float *sa
 #ifdef XRAUDIO_PPR_ENABLED
 static void xraudio_preprocess_mic_data(xraudio_main_thread_params_t *params, xraudio_session_record_t *session, xraudio_ppr_event_t *ppr_event);
 //static void xraudio_samples_convert_int16_int32(int16_t *int16buf, int32_t *int32buf, uint32_t sample_qty_frame, uint8_t sample_size);
-static void xraudio_samples_convert_fp32_int32(float *fp32buf, int32_t *int32buf, uint32_t sample_qty_frame, uint32_t bit_qty);
-static void xraudio_samples_convert_int32_int16(int32_t *int32buf, int16_t *int16buf, uint32_t sample_qty_frame, uint32_t bit_qty);
-static void xraudio_samples_convert_int32_fp32(int32_t *int32buf, float *fp32buf, uint32_t sample_qty_frame, uint32_t bit_qty);
+static void xraudio_samples_convert_int32_int16(int16_t *int16buf, int32_t *int32buf, uint32_t sample_qty_frame, uint32_t bit_qty);
+static void xraudio_samples_convert_int32_fp32(float *fp32buf, int32_t *int32buf, uint32_t sample_qty_frame, uint32_t bit_qty);
+#endif
+#if defined(XRAUDIO_KWD_ENABLED) || defined(XRAUDIO_PPR_ENABLED)
+static void xraudio_samples_convert_fp32_int32(int32_t *int32buf, float *fp32buf, uint32_t sample_qty_frame, uint32_t bit_qty);
 #endif
 
 static int      xraudio_capture_file_filter_all(const struct dirent *name);
@@ -1469,9 +1471,11 @@ void xraudio_msg_capture_start(xraudio_thread_state_t *state, void *msg) {
          }
       }
    }
-   if(state->record.capture_session.output.file.fd >= 0) {
-      close(state->record.capture_session.output.file.fd);
-      state->record.capture_session.output.file.fd = -1;
+   for(uint8_t index = 0; index < XRAUDIO_INPUT_SESSION_GROUP_QTY; index++) {
+      if(state->record.capture_session.output[index].file.fd >= 0) {
+         close(state->record.capture_session.output[index].file.fd);
+         state->record.capture_session.output[index].file.fd = -1;
+      }
    }
 
    uint8_t chan_qty = (capture->capture_type & XRAUDIO_CAPTURE_INPUT_ALL) ? XRAUDIO_INPUT_SUPERFRAME_MAX_CHANNEL_QTY : 1;
@@ -1583,35 +1587,46 @@ void xraudio_msg_capture_start(xraudio_thread_state_t *state, void *msg) {
       }
    }
 
-   if(capture->capture_type & XRAUDIO_CAPTURE_OUTPUT) {
-      capture_file = &state->record.capture_session.output.file;
-      pcm_range    = &state->record.capture_session.output.pcm_range;
+   for(uint8_t index = 0; index < XRAUDIO_INPUT_SESSION_GROUP_QTY; index++) {
+      xraudio_session_record_inst_t *instance = xraudio_in_source_to_inst(&state->record, state->record.instances[index].source);
+      if(capture->capture_type & XRAUDIO_CAPTURE_OUTPUT) {
+         capture_file = &state->record.capture_session.output[index].file;
+         pcm_range    = &state->record.capture_session.output[index].pcm_range;
 
-      capture_file->audio_data_size = 0;
+         capture_file->audio_data_size = 0;
 
-      pcm_range->max = PCM_32_BIT_MIN;
-      pcm_range->min = PCM_32_BIT_MAX;
+         pcm_range->max = PCM_32_BIT_MIN;
+         pcm_range->min = PCM_32_BIT_MAX;
 
-      snprintf(filename, sizeof(filename), "%s%s%s", capture->audio_file_path, "_output", extension);
-
-      errno = 0;
-      capture_file->fd = open(filename, XRAUDIO_CAPTURE_FILE_FLAGS, XRAUDIO_CAPTURE_FILE_MODE);
-      if(capture_file->fd < 0) {
-         int errsv = errno;
-         XLOGD_ERROR("Unable to open file <%s> <%s>", filename, strerror(errsv));
-      } else if(capture->container == XRAUDIO_CONTAINER_WAV) { // Write space for the wave header (need to know pcm data size so generate at the end of recording)
-         uint8_t header[WAVE_HEADER_SIZE_MIN];
-         memset(header, 0, WAVE_HEADER_SIZE_MIN);
+         snprintf(filename, sizeof(filename), "%s%s%u%s", capture->audio_file_path, "_output_", index, extension);
 
          errno = 0;
-         ssize_t bytes_written = write(capture_file->fd, header, sizeof(header));
-         if(bytes_written != sizeof(header)) {
+         capture_file->fd = open(filename, XRAUDIO_CAPTURE_FILE_FLAGS, XRAUDIO_CAPTURE_FILE_MODE);
+         if(capture_file->fd < 0) {
             int errsv = errno;
-            XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
+            XLOGD_ERROR("Unable to open file <%s> <%s>", filename, strerror(errsv));
+         } else if(capture->container == XRAUDIO_CONTAINER_WAV) { // Write space for the wave header (need to know pcm data size so generate at the end of recording)
+            uint8_t header[WAVE_HEADER_SIZE_MIN];
+            memset(header, 0, WAVE_HEADER_SIZE_MIN);
+
+            errno = 0;
+            ssize_t bytes_written = write(capture_file->fd, header, sizeof(header));
+            if(bytes_written != sizeof(header)) {
+               int errsv = errno;
+               XLOGD_ERROR("Error (%zd) <%s>", bytes_written, strerror(errsv));
+            }
+         }
+
+         if(instance->source != XRAUDIO_DEVICE_INPUT_NONE) {
+            capture_file->format.container   = capture->container;
+            capture_file->format.encoding    = XRAUDIO_ENCODING_PCM;
+            capture_file->format.sample_rate = 16000;
+            capture_file->format.sample_size = instance->format_out.sample_size;
+            capture_file->format.channel_qty = instance->format_out.channel_qty;
+         } else {
+            capture_file->format = format_16k_16bit_mono;
          }
       }
-
-      capture_file->format = format_16k_16bit_mono;
    }
 
    if(state->record.capture_session.raw_mic_enable) {
@@ -1665,14 +1680,16 @@ void xraudio_msg_capture_stop(xraudio_thread_state_t *state, void *msg) {
       }
    }
 
-   xraudio_capture_point_t *output = &state->record.capture_session.output;
-
-   if(output->file.fd >= 0) {
-      xraudio_record_container_process_end(output->file.fd, output->file.format, output->file.audio_data_size, false);
-      close(output->file.fd);
-      output->file.fd = -1;
+   for(uint8_t index = 0; index < XRAUDIO_INPUT_SESSION_GROUP_QTY; index++) {
+      xraudio_session_record_inst_t *instance = xraudio_in_source_to_inst(&state->record, state->record.instances[index].source);
+      xraudio_capture_point_t *output = &state->record.capture_session.output[index];
+      if(output->file.fd >= 0) {
+         xraudio_record_container_process_end(output->file.fd, output->file.format, output->file.audio_data_size, false);
+         close(output->file.fd);
+         output->file.fd = -1;
+      }
+      XLOGD_INFO("group %u: stream output: pcm range <%d to %d>", xraudio_input_source_to_group(instance->source), output->pcm_range.min, output->pcm_range.max);
    }
-   XLOGD_INFO("stream output: pcm range <%d to %d>", output->pcm_range.min, output->pcm_range.max);
 
    state->record.capture_session.active          = false;
    state->record.capture_session.type            = XRAUDIO_CAPTURE_INPUT_MONO;
@@ -3050,6 +3067,7 @@ int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread
    #if defined(XRAUDIO_KWD_ENABLED)
    uint32_t bit_qty = session->pcm_bit_qty;
    #endif
+   uint32_t group = xraudio_input_source_to_group(source);
 
    bool is_external = (XRAUDIO_DEVICE_INPUT_EXTERNAL_GET(source) != XRAUDIO_DEVICE_INPUT_NONE);
    if(is_external) {
@@ -3106,18 +3124,21 @@ int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread
                bit_qty = instance->dynamic_gain_pcm_bit_qty;
             }
             #endif
-            int16_t *chunk_1_samples_int16 = (int16_t *)chunk_1_samples_fp32; // use same buffer
-
-            // Convert float to int16
-            xraudio_samples_convert_fp32_int16(chunk_1_samples_int16, chunk_1_samples_fp32, chunk_1_sample_qty, bit_qty);
-
-            uint32_t size = chunk_1_sample_qty * sizeof(int16_t);
+            uint32_t size;
+            void *chunk_1_samples = (void *)chunk_1_samples_fp32; // use same buffer
+            if(instance->format_out.sample_size > 2) {
+               xraudio_samples_convert_fp32_int32((int32_t *)chunk_1_samples, chunk_1_samples_fp32, chunk_1_sample_qty, bit_qty);
+               size = chunk_1_sample_qty * sizeof(int32_t);
+            } else {
+               xraudio_samples_convert_fp32_int16((int16_t *)chunk_1_samples, chunk_1_samples_fp32, chunk_1_sample_qty, bit_qty);
+               size = chunk_1_sample_qty * sizeof(int16_t);
+            }
             for(uint32_t index = 0; index < XRAUDIO_FIFO_QTY_MAX; index++) {
                if(instance->fifo_audio_data[index] < 0) {
                   break;
                }
                errno = 0;
-               rc = write(instance->fifo_audio_data[index], chunk_1_samples_int16, size);
+               rc = write(instance->fifo_audio_data[index], chunk_1_samples, size);
                if(rc != (int)size) {
                   int errsv = errno;
                   if(errsv == EAGAIN || errsv == EWOULDBLOCK) { // Data is lost due to insufficient space in the pipe
@@ -3129,14 +3150,19 @@ int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread
                   }
                }
             }
-            if(session->capture_session.active && session->capture_session.output.file.fd >= 0) {
-               int rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.output, chunk_1_samples_int16, chunk_1_sample_qty);
+            if(session->capture_session.active && session->capture_session.output[group].file.fd >= 0) {
+               int rc_cap = -1;
+               if(session->capture_session.output[group].file.format.sample_size > 2) {
+                  rc_cap = xraudio_in_capture_session_to_file_int32(&session->capture_session.output[group], (int32_t *)chunk_1_samples, chunk_1_sample_qty);
+               } else {
+                  rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.output[group], (int16_t *)chunk_1_samples, chunk_1_sample_qty);
+               }
                if(rc_cap < 0) {
                   session->capture_session.active = false;
                }
             }
             if(instance->capture_internal.active) {
-               int rc_cap = xraudio_in_capture_internal_to_file(session, (uint8_t *)chunk_1_samples_int16, size, &instance->capture_internal.native);
+               int rc_cap = xraudio_in_capture_internal_to_file(session, (uint8_t *)chunk_1_samples, size, &instance->capture_internal.native);
                if(rc_cap < 0) {
                   xraudio_in_capture_internal_end(&instance->capture_internal);
                }
@@ -3149,38 +3175,45 @@ int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread
                bit_qty = instance->dynamic_gain_pcm_bit_qty;
             }
             #endif
-            int16_t *chunk_2_samples_int16 = (int16_t *)chunk_2_samples_fp32; // use same buffer
-
-            // Convert float to int16
-            xraudio_samples_convert_fp32_int16(chunk_2_samples_int16, chunk_2_samples_fp32, chunk_2_sample_qty, bit_qty);
-
-            uint32_t size = chunk_2_sample_qty * sizeof(int16_t);
+            uint32_t size;
+            void *chunk_2_samples = (void *)chunk_2_samples_fp32; // use same buffer
+            if(instance->format_out.sample_size > 2) {
+               xraudio_samples_convert_fp32_int32((int32_t *)chunk_2_samples, chunk_2_samples_fp32, chunk_2_sample_qty, bit_qty);
+               size = chunk_2_sample_qty * sizeof(int32_t);
+            } else {
+               xraudio_samples_convert_fp32_int16((int16_t *)chunk_2_samples, chunk_2_samples_fp32, chunk_2_sample_qty, bit_qty);
+               size = chunk_2_sample_qty * sizeof(int16_t);
+            }
             for(uint32_t index = 0; index < XRAUDIO_FIFO_QTY_MAX; index++) {
                if(instance->fifo_audio_data[index] < 0) {
                   break;
                }
                errno = 0;
-               rc = write(instance->fifo_audio_data[index], chunk_2_samples_int16, size);
-
-               if(rc != size) {
+               rc = write(instance->fifo_audio_data[index], chunk_2_samples, size);
+               if(rc != (int)size) {
                   int errsv = errno;
                   if(errsv == EAGAIN || errsv == EWOULDBLOCK) { // Data is lost due to insufficient space in the pipe
                      if(instance->callback != NULL){
                         (*instance->callback)(source, AUDIO_IN_CALLBACK_EVENT_OVERFLOW, NULL, instance->param);
                      }
                   } else {
-                     XLOGD_ERROR("unable to write fifo <%d> <%s>", instance->fifo_audio_data[index], strerror(errsv));
+                     XLOGD_TELEMETRY("unable to write fifo <%d> <%s>", instance->fifo_audio_data[index], strerror(errsv));
                   }
                }
             }
-            if(session->capture_session.active && session->capture_session.output.file.fd >= 0) {
-               int rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.output, chunk_2_samples_int16, chunk_2_sample_qty);
+            if(session->capture_session.active && session->capture_session.output[group].file.fd >= 0) {
+               int rc_cap = -1;
+               if(session->capture_session.output[group].file.format.sample_size > 2) {
+                  rc_cap = xraudio_in_capture_session_to_file_int32(&session->capture_session.output[group], (int32_t *)chunk_2_samples, chunk_2_sample_qty);
+               } else {
+                  rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.output[group], (int16_t *)chunk_2_samples, chunk_2_sample_qty);
+               }
                if(rc_cap < 0) {
                   session->capture_session.active = false;
                }
             }
             if(instance->capture_internal.active) {
-               int rc_cap = xraudio_in_capture_internal_to_file(session, (uint8_t *)chunk_2_samples_int16, size, &instance->capture_internal.native);
+               int rc_cap = xraudio_in_capture_internal_to_file(session, (uint8_t *)chunk_2_samples, size, &instance->capture_internal.native);
                if(rc_cap < 0) {
                   xraudio_in_capture_internal_end(&instance->capture_internal);
                }
@@ -3285,10 +3318,15 @@ int xraudio_in_write_to_pipe(xraudio_devices_input_t source, xraudio_main_thread
                instance->stream_until[index] = XRAUDIO_INPUT_RECORD_UNTIL_INVALID;
             }
          }
-         if(session->capture_session.active && session->capture_session.output.file.fd >= 0) {
-            uint32_t sample_qty = data_size / sizeof(int16_t);
-
-            int rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.output, data_ptr, sample_qty);
+         if(session->capture_session.active && session->capture_session.output[group].file.fd >= 0) {
+            uint8_t sample_size  = session->capture_session.output[group].file.format.sample_size;
+            uint32_t sample_qty  = (sample_size > 2 ? data_size / sizeof(int32_t) : data_size / sizeof(int16_t));
+            int rc_cap;
+            if(sample_size > 2) {
+               rc_cap = xraudio_in_capture_session_to_file_int32(&session->capture_session.output[group], data_ptr, sample_qty);
+            } else {
+               rc_cap = xraudio_in_capture_session_to_file_int16(&session->capture_session.output[group], data_ptr, sample_qty);
+            }
             if(rc_cap < 0) {
                session->capture_session.active = false;
             }
@@ -5121,7 +5159,29 @@ void xraudio_samples_convert_fp32_int16(int16_t *samples_int16, float *samples_f
    }
 }*/
 
-void xraudio_samples_convert_fp32_int32(float *fp32buf, int32_t *int32buf, uint32_t sample_qty_frame, uint32_t bit_qty) {
+void xraudio_samples_convert_int32_int16(int16_t *int16buf, int32_t *int32buf, uint32_t sample_qty_frame, uint32_t bit_qty) {
+   int32_t *pi32 = int32buf;
+   int16_t *pi16 = int16buf;
+
+   for(uint32_t sample = 0; sample < sample_qty_frame; sample++) {
+      *pi16 = (*pi32 >> 16);
+      pi16++;
+      pi32++;
+   }
+}
+
+void xraudio_samples_convert_int32_fp32(float *fp32buf, int32_t *int32buf, uint32_t sample_qty_frame, uint32_t bit_qty) {
+   int32_t *pi32 = int32buf;
+   float *pf32 = fp32buf;
+
+   for(uint32_t sample = 0; sample < sample_qty_frame; sample++) {
+      *pf32++ = *pi32++;
+   }
+}
+#endif
+
+#if defined(XRAUDIO_KWD_ENABLED) || defined(XRAUDIO_PPR_ENABLED)
+void xraudio_samples_convert_fp32_int32(int32_t *int32buf, float *fp32buf, uint32_t sample_qty_frame, uint32_t bit_qty) {
    uint32_t sample;
    int32_t *pi32 = int32buf;
    float *pf32 = fp32buf;
@@ -5136,26 +5196,6 @@ void xraudio_samples_convert_fp32_int32(float *fp32buf, int32_t *int32buf, uint3
       }
       pf32++;
       pi32++;
-   }
-}
-
-void xraudio_samples_convert_int32_int16(int32_t *int32buf, int16_t *int16buf, uint32_t sample_qty_frame, uint32_t bit_qty) {
-   int32_t *pi32 = int32buf;
-   int16_t *pi16 = int16buf;
-
-   for(uint32_t sample = 0; sample < sample_qty_frame; sample++) {
-      *pi16 = (*pi32 >> 16);
-      pi16++;
-      pi32++;
-   }
-}
-
-void xraudio_samples_convert_int32_fp32(int32_t *int32buf, float *fp32buf, uint32_t sample_qty_frame, uint32_t bit_qty) {
-   int32_t *pi32 = int32buf;
-   float *pf32 = fp32buf;
-
-   for(uint32_t sample = 0; sample < sample_qty_frame; sample++) {
-      *pf32++ = *pi32++;
    }
 }
 #endif
@@ -5174,32 +5214,38 @@ int xraudio_in_capture_session_to_file_input(xraudio_session_record_t *session, 
    return(size);
 }
 
-int xraudio_in_capture_session_to_file_int32(xraudio_capture_point_t *capture_point, int32_t *samples, uint32_t sample_qty) {
-   size_t data_size = sample_qty * sizeof(int32_t);
+int xraudio_in_capture_session_to_file_int32(xraudio_capture_point_t *capture_point, int32_t *samples, uint32_t sample_qty_frame) {
+   size_t data_size           = sample_qty_frame * sizeof(int32_t);
+   uint8_t chan_qty           = capture_point->file.format.channel_qty;
+   uint32_t sample_qty_chan   = sample_qty_frame / chan_qty;
 
    void *buffer = samples;
 
    // Need to convert to 24-bit for wave format
-   uint8_t tmp_buf[sample_qty * 3];
+   uint8_t tmp_buf[sample_qty_frame * 3];
    if(capture_point->file.format.container == XRAUDIO_CONTAINER_WAV) {
       uint32_t j = 0;
-      for(uint32_t index = 0; index < sample_qty; index++) {
-         // Handle endian difference for wave container
-         #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-         tmp_buf[j++] = (samples[index] >> 24) & 0xFF;
-         tmp_buf[j++] = (samples[index] >> 16) & 0xFF;
-         tmp_buf[j++] = (samples[index] >>  8) & 0xFF;
-         #elif __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-         tmp_buf[j++] = (samples[index] >>  8) & 0xFF;
-         tmp_buf[j++] = (samples[index] >> 16) & 0xFF;
-         tmp_buf[j++] = (samples[index] >> 24) & 0xFF;
-         #else
-         #error unhandled byte order
-         #endif
-
+      int32_t (*audio_frames)[sample_qty_chan] = (void *)samples;
+      for(uint32_t index = 0; index < sample_qty_chan; index++) {
+         // interleave samples for multichannel wave file
+         for(uint32_t chan = 0; chan < chan_qty; chan++) {
+            int32_t sample = audio_frames[chan][index];
+            // Handle endian difference for wave container
+            #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+            tmp_buf[j++] = (sample >> 24) & 0xFF;
+            tmp_buf[j++] = (sample >> 16) & 0xFF;
+            tmp_buf[j++] = (sample >>  8) & 0xFF;
+            #elif __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            tmp_buf[j++] = (sample >>  8) & 0xFF;
+            tmp_buf[j++] = (sample >> 16) & 0xFF;
+            tmp_buf[j++] = (sample >> 24) & 0xFF;
+            #else
+            #error unhandled byte order
+            #endif
+         }
       }
       buffer    = &tmp_buf[0];
-      data_size = sample_qty * 3;
+      data_size = sample_qty_frame * 3;
    }
 
    // Write requested data into capture file
@@ -5213,7 +5259,7 @@ int xraudio_in_capture_session_to_file_int32(xraudio_capture_point_t *capture_po
    capture_point->file.audio_data_size += data_size;
 
    // update max/min
-   for(uint32_t index = 0; index < sample_qty; index++) {
+   for(uint32_t index = 0; index < sample_qty_frame; index++) {
       if(*samples > capture_point->pcm_range.max) {
          capture_point->pcm_range.max = *samples;
       } else if(*samples < capture_point->pcm_range.min) {
@@ -5225,26 +5271,35 @@ int xraudio_in_capture_session_to_file_int32(xraudio_capture_point_t *capture_po
    return(data_size);
 }
 
-int xraudio_in_capture_session_to_file_int16(xraudio_capture_point_t *capture_point, int16_t *samples, uint32_t sample_qty) {
-   size_t data_size = sample_qty * sizeof(int16_t);
+int xraudio_in_capture_session_to_file_int16(xraudio_capture_point_t *capture_point, int16_t *samples, uint32_t sample_qty_frame) {
+   size_t data_size           = sample_qty_frame * sizeof(int16_t);
+   uint8_t chan_qty           = capture_point->file.format.channel_qty;
+   uint32_t sample_qty_chan   = sample_qty_frame / chan_qty;
 
    void *buffer = samples;
 
-   // Handle endian difference if wave container
-   #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
    uint8_t tmp_buf[data_size];
    if(capture_point->file.format.container == XRAUDIO_CONTAINER_WAV) {
       uint32_t j = 0;
-      for(uint32_t index = 0; index < sample_qty; index++) {
-         tmp_buf[j++] = (samples[index])       & 0xFF;
-         tmp_buf[j++] = (samples[index] >> 8)  & 0xFF;
+      int16_t (*audio_frames)[sample_qty_chan] = (void *)samples;
+      for(uint32_t index = 0; index < sample_qty_chan; index++) {
+         // interleave samples for multichannel wave file
+         for(uint32_t chan = 0; chan < chan_qty; chan++) {
+            int16_t sample = audio_frames[chan][index];
+            // Handle endian difference if wave container
+            #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+            tmp_buf[j++] = (sample >>  8) & 0xFF;
+            tmp_buf[j++] = (sample)       & 0xFF;
+            #elif __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            tmp_buf[j++] = (sample)       & 0xFF;
+            tmp_buf[j++] = (sample >>  8) & 0xFF;
+            #else
+            #error unhandled byte order
+            #endif
+         }
       }
-
       buffer   = &tmp_buf[0];
    }
-   #elif __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-   #error unhandled byte order
-   #endif
 
    // Write requested data into capture file
    errno = 0;
@@ -5257,7 +5312,7 @@ int xraudio_in_capture_session_to_file_int16(xraudio_capture_point_t *capture_po
    capture_point->file.audio_data_size += data_size;
 
    // update max/min
-   for(uint32_t index = 0; index < sample_qty; index++) {
+   for(uint32_t index = 0; index < sample_qty_frame; index++) {
       if(*samples > capture_point->pcm_range.max) {
          capture_point->pcm_range.max = *samples;
       } else if(*samples < capture_point->pcm_range.min) {
@@ -5270,32 +5325,39 @@ int xraudio_in_capture_session_to_file_int16(xraudio_capture_point_t *capture_po
 }
 
 #if defined(XRAUDIO_KWD_ENABLED) && defined(XRAUDIO_DGA_ENABLED)
-int xraudio_in_capture_session_to_file_float(xraudio_capture_point_t *capture_point, float *samples, uint32_t sample_qty) {
-   size_t data_size = sample_qty * sizeof(int32_t);
+int xraudio_in_capture_session_to_file_float(xraudio_capture_point_t *capture_point, float *samples, uint32_t sample_qty_frame) {
+   size_t data_size           = sample_qty_frame * sizeof(int32_t);
+   uint8_t chan_qty           = capture_point->file.format.channel_qty;
+   uint32_t sample_qty_chan   = sample_qty_frame / chan_qty;
 
    void *buffer = samples;
 
    // Need to convert to 24-bit for wave format
-   uint8_t tmp_buf[sample_qty * 3];
+   uint8_t tmp_buf[sample_qty_frame * 3];
    if(capture_point->file.format.container == XRAUDIO_CONTAINER_WAV) {
       uint32_t j = 0;
-      for(uint32_t index = 0; index < sample_qty; index++) {
-         // Handle endian difference for wave container
-         #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-         tmp_buf[j++] = (((int32_t)samples[index]) >> 24) & 0xFF;
-         tmp_buf[j++] = (((int32_t)samples[index]) >> 16) & 0xFF;
-         tmp_buf[j++] = (((int32_t)samples[index]) >>  8) & 0xFF;
-         #elif __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-         tmp_buf[j++] = (((int32_t)samples[index]) >>  8) & 0xFF;
-         tmp_buf[j++] = (((int32_t)samples[index]) >> 16) & 0xFF;
-         tmp_buf[j++] = (((int32_t)samples[index]) >> 24) & 0xFF;
-         #else
-         #error unhandled byte order
-         #endif
+      float (*audio_frames)[sample_qty_chan] = (void *)samples;
+      for(uint32_t index = 0; index < sample_qty_chan; index++) {
+         // interleave samples for multichannel wave file
+         for(uint32_t chan = 0; chan < chan_qty; chan++) {
+            float sample = audio_frames[chan][index];
+            // Handle endian difference for wave container
+            #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+            tmp_buf[j++] = ((int32_t)sample >> 24) & 0xFF;
+            tmp_buf[j++] = ((int32_t)sample >> 16) & 0xFF;
+            tmp_buf[j++] = ((int32_t)sample >>  8) & 0xFF;
+            #elif __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+            tmp_buf[j++] = ((int32_t)sample >>  8) & 0xFF;
+            tmp_buf[j++] = ((int32_t)sample >> 16) & 0xFF;
+            tmp_buf[j++] = ((int32_t)sample >> 24) & 0xFF;
+            #else
+            #error unhandled byte order
+            #endif
+         }
 
       }
       buffer    = &tmp_buf[0];
-      data_size = sample_qty * 3;
+      data_size = sample_qty_frame * 3;
    }
 
    // Write requested data into capture file
@@ -5309,7 +5371,7 @@ int xraudio_in_capture_session_to_file_float(xraudio_capture_point_t *capture_po
    capture_point->file.audio_data_size += data_size;
 
    // update max/min
-   for(uint32_t index = 0; index < sample_qty; index++) {
+   for(uint32_t index = 0; index < sample_qty_frame; index++) {
       if(*samples > capture_point->pcm_range.max) {
          capture_point->pcm_range.max = *samples;
       } else if(*samples < capture_point->pcm_range.min) {
@@ -5445,11 +5507,11 @@ void xraudio_preprocess_mic_data(xraudio_main_thread_params_t *params, xraudio_s
       if(chan < chan_qty_mic) {
          pf32 = &session->frame_buffer_fp32[chan].frames[session->frame_group_index].samples[0];
          pi32 = &ppmic_input_buffers[chan].samples[0];
-         xraudio_samples_convert_fp32_int32(pf32, pi32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
+         xraudio_samples_convert_fp32_int32(pi32, pf32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
       } else {
          pf32 = &session->frame_buffer_fp32[chan].frames[session->frame_group_index].samples[0];
          pi32 = &ppref_input_buffers[ref_chan].samples[0];
-         xraudio_samples_convert_fp32_int32(pf32, pi32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
+         xraudio_samples_convert_fp32_int32(pi32, pf32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
          ref_chan++;
       }
    }
@@ -5481,21 +5543,21 @@ void xraudio_preprocess_mic_data(xraudio_main_thread_params_t *params, xraudio_s
          pi32 = &ppasr_output_buffers[chan].samples[0];
          pi16 = &session->frame_buffer_int16[chan].frames[session->frame_group_index].samples[0];
          pf32 = &session->frame_buffer_fp32[chan].frames[session->frame_group_index].samples[0];
-         xraudio_samples_convert_int32_int16(pi32, pi16, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
-         xraudio_samples_convert_int32_fp32(pi32, pf32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
+         xraudio_samples_convert_int32_int16(pi16, pi32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
+         xraudio_samples_convert_int32_fp32(pf32, pi32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
       } else if(chan < params->dsp_config.input_kwd_max_channel_qty + params->dsp_config.input_asr_max_channel_qty) {
          pi32 = &ppkwd_output_buffers[kwd_chan].samples[0];
          pi16 = &session->frame_buffer_int16[chan].frames[session->frame_group_index].samples[0];
          pf32 = &session->frame_buffer_fp32[chan].frames[session->frame_group_index].samples[0];
-         xraudio_samples_convert_int32_int16(pi32, pi16, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
-         xraudio_samples_convert_int32_fp32(pi32, pf32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
+         xraudio_samples_convert_int32_int16(pi16, pi32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
+         xraudio_samples_convert_int32_fp32(pf32, pi32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
          kwd_chan++;
       } else if(chan >= chan_qty_mic) {
          pi32 = &ppref_output_buffers[ref_chan].samples[0];
          pi16 = &session->frame_buffer_int16[chan].frames[session->frame_group_index].samples[0];
          pf32 = &session->frame_buffer_fp32[chan].frames[session->frame_group_index].samples[0];
-         xraudio_samples_convert_int32_int16(pi32, pi16, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
-         xraudio_samples_convert_int32_fp32(pi32, pf32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
+         xraudio_samples_convert_int32_int16(pi16, pi32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
+         xraudio_samples_convert_int32_fp32(pf32, pi32, XRAUDIO_INPUT_FRAME_SAMPLE_QTY, bit_qty);
          ref_chan++;
       }
    }
