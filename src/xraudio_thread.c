@@ -4741,13 +4741,15 @@ void xraudio_process_input_external_data(xraudio_main_thread_params_t *params, x
 
    switch(enc_input) {
       case XRAUDIO_ENCODING_ADPCM_SKY: {
+         #ifdef XRAUDIO_DECODE_ADPCM
+         uint8_t command_id_min = XRAUDIO_ADPCM_SKY_COMMAND_ID_MIN;
+         uint8_t command_id_max = XRAUDIO_ADPCM_SKY_COMMAND_ID_MAX;
+         #endif
          if(enc_output == XRAUDIO_ENCODING_PCM) {
             #ifndef XRAUDIO_DECODE_ADPCM
             XLOGD_ERROR("ADPCM decode is not supported");
             return;
             #else
-            uint8_t command_id_min = XRAUDIO_ADPCM_SKY_COMMAND_ID_MIN;
-            uint8_t command_id_max = XRAUDIO_ADPCM_SKY_COMMAND_ID_MAX;
             adpcm_t buffer[XRAUDIO_INPUT_ADPCM_SKY_BUFFER_SIZE] = {'\0'};
             bytes_read = xraudio_hal_input_read(session->external_obj_hal, buffer, XRAUDIO_INPUT_ADPCM_SKY_BUFFER_SIZE, NULL);
             if(bytes_read > 0) {
@@ -4764,6 +4766,13 @@ void xraudio_process_input_external_data(xraudio_main_thread_params_t *params, x
                } else {
                   bytes_read *= sizeof(pcm_t);
                }
+            }
+            #endif
+         } else if(enc_output == XRAUDIO_ENCODING_ADPCM_SKY) {
+            bytes_read = xraudio_hal_input_read(session->external_obj_hal, inbuf, inlen, NULL);
+            #ifdef XRAUDIO_DECODE_ADPCM
+            if(bytes_read > 0) {
+               adpcm_analyze(decoders->adpcm, inbuf, inlen, command_id_min, command_id_max);
             }
             #endif
          } else {
